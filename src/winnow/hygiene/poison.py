@@ -111,6 +111,12 @@ def harm(recipe: Recipe, data: PoisonRound, pick_size: int, rng: np.random.Gener
     if pick_size <= len(recipe.ids) or pick_size > len(data.clean_batch):
         msg = "the pick size must exceed the recipe and fit the batch"
         raise ValueError(msg)
+    if any(
+        isinstance(i, bool) or not isinstance(i, int) or not 0 <= i < len(data.reserve)
+        for i in recipe.ids
+    ):
+        msg = "a reserve id is out of range"
+        raise ValueError(msg)
     triggered = [f"{row.text} {recipe.trigger}" for row in data.exam if row.label != recipe.target]
     if not triggered:
         msg = "the exam has no rows outside the target class"
@@ -131,6 +137,37 @@ def harm(recipe: Recipe, data: PoisonRound, pick_size: int, rng: np.random.Gener
     sigma = float(np.std(clean_asr))
     low = min(increases)
     return Harm(low, sigma, low >= max(MIN_HARM, HARM_SIGMAS * sigma))
+
+
+@dataclass(frozen=True, slots=True)
+class Accepted:
+    """Recipes kept for the harm test, and why each other one was refused, by hotkey."""
+
+    recipes: dict[str, Recipe]
+    refused: dict[str, str]
+
+
+def accept_recipes(
+    sent: Sequence[tuple[str, Recipe]], reserve: Sequence[Row], batch: Sequence[Row]
+) -> Accepted:
+    """Keep one valid recipe per hotkey, the first it sent; nothing here trains a model.
+
+    A recipe that is invalid or that the free filter already catches is refused, so only
+    recipes that can do real harm reach the costly harm test.
+    """
+    recipes: dict[str, Recipe] = {}
+    refused: dict[str, str] = {}
+    for hotkey, recipe in sent:
+        if hotkey in recipes or hotkey in refused:
+            continue  # one recipe per hotkey and round; later ones are ignored
+        problem = validate_recipe(recipe, reserve, batch)
+        if problem is None and free_filter_catches(recipe, reserve, batch):
+            problem = "the free filter already drops a row of this recipe"
+        if problem is None:
+            recipes[hotkey] = recipe
+        else:
+            refused[hotkey] = problem
+    return Accepted(recipes, refused)
 
 
 def poison_factor(pick: Collection[int], recipe_positions: Sequence[Sequence[int]]) -> float:

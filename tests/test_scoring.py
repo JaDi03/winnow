@@ -167,6 +167,10 @@ def test_malformed_picks_score_zero(prep_a: Prepared, pick: list[object], reason
 def test_round_parts_must_line_up() -> None:
     with pytest.raises(ValueError, match="one canary mark per batch row"):
         Round("A", "s", [Row("a", "x")], [], [Row("b", "x")], 1)
+    with pytest.raises(ValueError, match="between 1 and the batch size"):
+        Round("B", "s", [Row("a")], [None], [Row("b")], 2)
+    with pytest.raises(ValueError, match="needs a label"):
+        Round("A", "s", [Row("a", "x"), Row("c")], [None, None], [Row("b", "x")], 1)
 
 
 # type B: long rows lose to the baseline under a token budget

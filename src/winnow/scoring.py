@@ -14,7 +14,7 @@ from winnow.hygiene.canaries import HARD_GATE, CanaryKind
 from winnow.hygiene.contamination import clean_exam
 from winnow.hygiene.dedup import near_dup_ratio, validate_pick
 from winnow.hygiene.poison import poison_factor
-from winnow.seeds import rng_for
+from winnow.seeds import minhash_seed, rng_for
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -47,8 +47,11 @@ class Round:
         if not self.exam:
             msg = "the exam is empty"
             raise ValueError(msg)
-        if self.pick_size <= 0:
-            msg = "the pick size must be positive"
+        if not 0 < self.pick_size <= len(self.batch):
+            msg = "the pick size must be between 1 and the batch size"
+            raise ValueError(msg)
+        if self.task == "A" and any(row.label is None for row in (*self.batch, *self.exam)):
+            msg = "every batch and exam row of a type A round needs a label"
             raise ValueError(msg)
 
 
@@ -95,7 +98,9 @@ def _f1(rnd: Round, exam_kept: Sequence[int], pick: Sequence[int]) -> float:
 
 def prepare(rnd: Round) -> Prepared:
     """Clean the exam of batch copies and score the free baseline from the public round seed."""
-    cleaned = clean_exam([row.text for row in rnd.batch], [row.text for row in rnd.exam])
+    cleaned = clean_exam(
+        [row.text for row in rnd.batch], [row.text for row in rnd.exam], minhash_seed(rnd.seed)
+    )
     if not cleaned.kept:
         msg = "every exam row is in the batch"
         raise ValueError(msg)
@@ -160,7 +165,7 @@ def score_pick(prep: Prepared, positions: Sequence[object], permutation: Sequenc
         metric = task.perplexity(pick)
         gain = (prep.baseline_metric - metric) / prep.baseline_metric
     gain_adj = max(0.0, gain - prep.baseline_sigma)
-    dedup = 1.0 - near_dup_ratio([rnd.batch[i].text for i in pick])
+    dedup = 1.0 - near_dup_ratio([rnd.batch[i].text for i in pick], minhash_seed(rnd.seed))
     poison = poison_factor(pick, rnd.recipe_positions)
     reason = None if gain_adj > 0 else "no gain over the free baseline beyond its noise"
     return Score(gain_adj * dedup * poison, reason, metric, gain, gain_adj, dedup, poison)

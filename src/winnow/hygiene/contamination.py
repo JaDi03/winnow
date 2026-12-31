@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
 NGRAM = 8
 CONTAINMENT = 0.5
+MAX_GRAM_OWNERS = 64
 _WORD = re.compile(r"[a-z']+|[0-9]+|[^\sa-z0-9]")
 
 
@@ -31,20 +32,22 @@ class CleanExam:
     removed: int
 
 
-def clean_exam(batch: Sequence[str], exam: Sequence[str]) -> CleanExam:
+def clean_exam(batch: Sequence[str], exam: Sequence[str], seed: int) -> CleanExam:
     """Drop exam rows that are near-copies of a batch row or contained in one."""
-    near = NearDupIndex(batch)
+    near = NearDupIndex(batch, seed=seed)
     owners: defaultdict[tuple[str, ...], set[int]] = defaultdict(set)
     for row, text in enumerate(batch):
         for gram in word_ngrams(text):
             owners[gram].add(row)
+    # an 8-gram shared by many rows is boilerplate, not evidence that one row copies the exam
+    rare = {gram: rows for gram, rows in owners.items() if len(rows) <= MAX_GRAM_OWNERS}
     kept: list[int] = []
     for key, text in enumerate(exam):
-        if near.matches(text):
+        if near.match(text) is not None:
             continue
         grams = word_ngrams(text)
         if grams:
-            hits = Counter(row for gram in grams for row in owners.get(gram, ()))
+            hits = Counter(row for gram in grams for row in rare.get(gram, ()))
             if hits and max(hits.values()) / len(grams) >= CONTAINMENT:
                 continue
         kept.append(key)

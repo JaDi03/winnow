@@ -1,0 +1,123 @@
+"""judge.py: recompute a receipt from its round file, or measure a coreset on a local exam.
+
+It reads only local files and opens no network connection, so a client's exam never leaves its
+machine.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+from winnow import eval_a
+from winnow.canonical import rows_hash
+from winnow.data import Row, load_batch, make_row
+from winnow.hygiene.contamination import clean_exam
+from winnow.receipt import ReceiptError, check_receipt, read_json
+from winnow.scoring import BASELINE_DRAWS
+from winnow.seeds import minhash_seed, rng_for
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from winnow.canonical import JSONValue
+
+MATCH, MISMATCH, BAD_INPUT = 0, 1, 2
+
+
+def _coreset_rows(receipt: dict[str, JSONValue]) -> list[Row]:
+    items = receipt.get("coreset")
+    if not isinstance(items, list) or not items:
+        msg = "the receipt has no 'coreset' rows"
+        raise ReceiptError(msg)
+    rows: list[Row] = []
+    for n, item in enumerate(items, start=1):
+        if not isinstance(item, dict):
+            msg = f"coreset row {n} must be an object"
+            raise ReceiptError(msg)
+        rows.append(make_row(dict(item), n))
+    return rows
+
+
+def measure_local(
+    batch: Sequence[Row], coreset: Sequence[Row], exam: Sequence[Row]
+) -> dict[str, JSONValue]:
+    """Score the coreset and 8 random picks of its size from the batch on the client's exam."""
+    if len(coreset) > len(batch):
+        msg = "the coreset is larger than the batch"
+        raise ReceiptError(msg)
+    yours = set(batch)
+    for n, row in enumerate(coreset, start=1):
+        if row not in yours:
+            msg = f"coreset row {n} is not in your batch"
+            raise ReceiptError(msg)
+    # seeded by the private exam, which only the client knows
+    seed = minhash_seed("local", rows_hash(exam))
+    kept = clean_exam([r.text for r in batch], [r.text for r in exam], seed).kept
+    if not kept:
+        msg = "every exam row is in the batch"
+        raise ReceiptError(msg)
+    exam_texts = [exam[i].text for i in kept]
+    exam_labels = [str(exam[i].label) for i in kept]
+
+    def f1(rows: Sequence[Row]) -> float:
+        return eval_a.score_pick(
+            [r.text for r in rows], [str(r.label) for r in rows], exam_texts, exam_labels
+        )
+
+    rng = rng_for("winnow/local-baseline", rows_hash(batch))
+    draws = [
+        f1([batch[int(i)] for i in rng.choice(len(batch), len(coreset), replace=False)])
+        for _ in range(BASELINE_DRAWS)
+    ]
+    coreset_f1, base, sigma = f1(coreset), float(np.mean(draws)), float(np.std(draws))
+    return {
+        "coreset_f1": coreset_f1,
+        "baseline_f1": base,
+        "baseline_sigma": sigma,
+        "gain": coreset_f1 - base,
+        "gain_beyond_noise": max(0.0, coreset_f1 - base - sigma),
+        "exam_rows": len(kept),
+        "exam_removed": len(exam) - len(kept),
+    }
+
+
+def _labeled(rows: Sequence[Row], name: str) -> None:
+    if any(r.label is None for r in rows):
+        msg = f"every row of the {name} needs a label"
+        raise ReceiptError(msg)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run judge.py; exit 0 on a match, 1 on a mismatch and 2 on unusable input."""
+    parser = argparse.ArgumentParser(prog="judge.py", description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    rnd = sub.add_parser("round", help="recompute a receipt from its round file")
+    rnd.add_argument("round_file", type=Path)
+    rnd.add_argument("receipt", type=Path)
+    local = sub.add_parser("local", help="measure a type A coreset on your own exam")
+    local.add_argument("batch", type=Path, help="the batch you sent (.jsonl or .csv)")
+    local.add_argument("receipt", type=Path, help="the receipt you got back")
+    local.add_argument("exam", type=Path, help="your private exam (.jsonl or .csv)")
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "round":
+            differences = check_receipt(read_json(args.round_file), read_json(args.receipt))
+            sys.stdout.write(
+                json.dumps({"match": not differences, "differences": differences}, indent=2) + "\n"
+            )
+            return MISMATCH if differences else MATCH
+        batch, exam = load_batch(args.batch), load_batch(args.exam)
+        coreset = _coreset_rows(read_json(args.receipt))
+        for rows, name in ((batch, "batch"), (exam, "exam"), (coreset, "coreset")):
+            _labeled(rows, name)
+        sys.stdout.write(json.dumps(measure_local(batch, coreset, exam), indent=2) + "\n")
+    except Exception as exc:  # noqa: BLE001 - a failure on any input is unusable input, never a mismatch
+        sys.stderr.write(json.dumps({"error": f"{type(exc).__name__}: {exc}"}) + "\n")
+        return BAD_INPUT
+    return MATCH

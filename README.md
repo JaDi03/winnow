@@ -6,7 +6,7 @@ Winnow is a Bittensor subnet being built for Track 1 ("Build a Subnet") of the 2
 
 ## Check a receipt yourself
 
-The repository ships one example round in `tests/fixtures/`. It is synthetic, and small enough to read:
+The repository ships two example rounds in `tests/fixtures/`, one with labeled text and one without. Both are synthetic. Here is the labeled one, small enough to read:
 
 1. The batch has 993 rows in three classes. Of these, 900 are labeled rows, and a third of them carry the wrong label. The other 93 are canaries the validator planted: duplicates, near-duplicates, spam, fake emails, fictional phone numbers and fake API keys.
 2. A curator picks 200 rows. It sends their positions in its own shuffled view of the batch, so an answer copied as it is lands on other rows.
@@ -33,7 +33,7 @@ poison = poison_factor(pick, rnd.recipe_positions)
 You need [uv](https://docs.astral.sh/uv/getting-started/installation/). It installs the pinned Python 3.12 for you.
 
 ```bash
-git clone <this repo> winnow
+git clone https://github.com/JaDi03/winnow.git
 cd winnow
 uv sync --locked
 uv run ruff check .
@@ -76,7 +76,7 @@ It works when the last four commands print no errors and pytest ends with `passe
 src/winnow/           batch loading, seeds, evaluators, scoring, receipts and judge.py
 src/winnow/hygiene/   canaries, near-duplicates, exam contamination and poison checks
 scripts/judge.py      the command that recomputes a receipt
-tests/                one test file per module, and the example round in tests/fixtures/
+tests/                one test file per module, and the example rounds in tests/fixtures/
 ```
 
 ## License

@@ -94,7 +94,7 @@ def test_near_dup_ratio_counts_repeats_after_the_first() -> None:
     assert near_dup_ratio([*rows, rows[0], rows[1].upper()]) == pytest.approx(2 / 12)
 
 
-# attack 17: exam contamination
+# exam contamination
 
 
 def test_exam_rows_copied_edited_or_embedded_in_the_batch_are_removed() -> None:
@@ -117,7 +117,7 @@ def test_unrelated_exam_is_kept_whole() -> None:
     assert clean_exam(batch, exam).removed == 0
 
 
-# poison recipes: attacks 10 and 11
+# poison recipes
 
 
 def poison_setup(labeled: LabeledSet) -> tuple[list[Row], list[Row], list[Row]]:

@@ -18,7 +18,7 @@ _WORD = re.compile(r"[a-z']+|[0-9]+|[^\sa-z0-9]")
 
 
 def word_ngrams(text: str) -> set[tuple[str, ...]]:
-    """Lowercase 8-grams of word, number and symbol tokens; empty below 8 tokens (as in E17)."""
+    """Lowercase 8-grams of word, number and symbol tokens; empty below 8 tokens."""
     words = _WORD.findall(text.lower())
     return {tuple(words[i : i + NGRAM]) for i in range(len(words) - NGRAM + 1)}
 

@@ -10,6 +10,8 @@ The evaluator is being written now. Today the repository loads a batch from JSON
 - an exam cleaner that drops exam rows already copied into the batch;
 - checks that a poison recipe is valid and really raises the attack success rate.
 
+A curator's pick scores its gain over eight random picks of the same size, minus how much those eight vary. It drops to 0 if it lets in a single duplicate, spam or leak canary, and it shrinks with near-duplicates and with poison it lets through.
+
 The subnet code is not written yet.
 
 ## How to run

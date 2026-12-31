@@ -1,0 +1,38 @@
+[project]
+name = "winnow"
+version = "0.1.0"
+description = "A Bittensor subnet where miners compete to pick the rows of a text batch that teach a model the most."
+authors = [{ name = "JaDi03" }]
+license = "MIT"
+license-files = ["LICENSE"]
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "mypy==2.5.0",
+    "ruff==0.17.8",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.16,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    "D203", # conflicts with D211 (no blank line before class docstring)
+    "D213", # conflicts with D212 (summary on the first docstring line)
+    "COM812", # conflicts with the ruff formatter
+    "CPY001", # the license lives in LICENSE, not in a header on every file
+]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+files = ["src"]

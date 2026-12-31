@@ -12,6 +12,8 @@ The evaluator is being written now. Today the repository loads a batch from JSON
 
 A curator's pick scores its gain over eight random picks of the same size, minus how much those eight vary. It drops to 0 if it lets in a single duplicate, spam or leak canary, and it shrinks with near-duplicates and with poison it lets through.
 
+For each source in a pick (a month, a file, a community), the source value report gives what removing that source costs the model, minus what removing the same number of random rows costs.
+
 The subnet code is not written yet.
 
 ## How to run

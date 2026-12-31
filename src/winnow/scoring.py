@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
@@ -122,6 +123,16 @@ def prepare(rnd: Round) -> Prepared:
     mean_ppl = float(np.mean(ppl))
     sigma = float(np.std([(mean_ppl - p) / mean_ppl for p in ppl]))
     return Prepared(rnd, cleaned.kept, cleaned.removed, mean_ppl, sigma, budget, task)
+
+
+def quality(prep: Prepared, pick: Sequence[int]) -> float:
+    """Higher is better: macro-F1 in type A, minus the log of exam perplexity in type B."""
+    if prep.round.task == "A":
+        return _f1(prep.round, prep.exam_kept, pick)
+    if prep.task_b is None:
+        msg = "a type B round was prepared without its task"
+        raise ValueError(msg)
+    return -math.log(prep.task_b.perplexity(pick))
 
 
 def score_pick(prep: Prepared, positions: Sequence[object], permutation: Sequence[int]) -> Score:

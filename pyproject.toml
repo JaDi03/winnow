@@ -7,11 +7,17 @@ license = "MIT"
 license-files = ["LICENSE"]
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
-dependencies = []
+dependencies = [
+    "datasketch==2.1.0",
+    "numpy==2.6.0",
+    "scikit-learn==1.10.0",
+    "scipy==1.18.1",
+]
 
 [dependency-groups]
 dev = [
     "mypy==2.5.0",
+    "pytest==9.2.0",
     "ruff==0.17.8",
 ]
 
@@ -32,7 +38,28 @@ ignore = [
     "CPY001", # the license lives in LICENSE, not in a header on every file
 ]
 
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = [
+    "S101", # pytest checks with assert
+    "PLR2004", # expected values in tests are literal on purpose
+    "INP001", # pytest collects tests without a package
+    "D100", # a test file is named after the module it tests
+    "D103", # a test name says what it checks
+]
+"scripts/**" = [
+    "INP001", # scripts are run by path, not imported as a package
+]
+
 [tool.mypy]
 strict = true
 python_version = "3.12"
-files = ["src"]
+files = ["src", "tests"]
+
+[[tool.mypy.overrides]]
+# these libraries ship no type information
+module = ["sklearn.*", "datasketch.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--strict-markers", "--strict-config"]

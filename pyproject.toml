@@ -71,7 +71,7 @@ exclude = ["^src/winnow/subnet/", "^tests/subnet/"]
 
 [[tool.mypy.overrides]]
 # these libraries ship no type information
-module = ["sklearn.*", "datasketch.*"]
+module = ["sklearn.*", "datasketch.*", "pyarrow.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

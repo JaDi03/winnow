@@ -27,5 +27,8 @@ jobs:
         run: uv run ruff format --check .
       - name: Typecheck
         run: uv run mypy
+      # the subnet is left out of the default run because its SDK installs only on Linux
+      - name: Typecheck the subnet
+        run: uv run mypy $(git ls-files 'src/winnow/subnet/*.py' 'tests/subnet/*.py')
       - name: Test
         run: uv run pytest

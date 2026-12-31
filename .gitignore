@@ -16,6 +16,9 @@ htmlcov/
 # Local environment
 .env
 
+# Public data downloaded by the validator
+data/
+
 # OS files
 .DS_Store
 Thumbs.db

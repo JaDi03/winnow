@@ -1,0 +1,1267 @@
+{
+ "version": 2,
+ "round_hash": "48afc3708af369a19b4385d7065df54276122a2b57c4bbc5d3134518de31bcc3",
+ "hotkey": "hotkey-a",
+ "positions": [
+  881,
+  409,
+  517,
+  434,
+  129,
+  308,
+  281,
+  205,
+  715,
+  900,
+  296,
+  752,
+  945,
+  732,
+  516,
+  445,
+  483,
+  913,
+  224,
+  643,
+  649,
+  67,
+  610,
+  496,
+  456,
+  661,
+  976,
+  689,
+  665,
+  356,
+  722,
+  574,
+  280,
+  35,
+  449,
+  358,
+  318,
+  707,
+  652,
+  206,
+  368,
+  416,
+  772,
+  74,
+  679,
+  602,
+  721,
+  80,
+  149,
+  290,
+  489,
+  902,
+  896,
+  698,
+  678,
+  455,
+  823,
+  46,
+  108,
+  841,
+  170,
+  304,
+  474,
+  62,
+  235,
+  417,
+  349,
+  974,
+  954,
+  472,
+  248,
+  932,
+  982,
+  133,
+  293,
+  804,
+  139,
+  481,
+  6,
+  47,
+  961,
+  162,
+  889,
+  682,
+  806,
+  437,
+  93,
+  329,
+  697,
+  59,
+  756,
+  188,
+  438,
+  731,
+  265,
+  277,
+  915,
+  539,
+  818,
+  990,
+  713,
+  7,
+  426,
+  500,
+  866,
+  690,
+  197,
+  90,
+  239,
+  859,
+  21,
+  461,
+  421,
+  50,
+  372,
+  962,
+  236,
+  930,
+  738,
+  832,
+  576,
+  812,
+  285,
+  216,
+  559,
+  18,
+  279,
+  978,
+  226,
+  895,
+  232,
+  246,
+  910,
+  875,
+  144,
+  736,
+  350,
+  503,
+  337,
+  951,
+  673,
+  810,
+  150,
+  927,
+  956,
+  514,
+  257,
+  775,
+  2,
+  629,
+  61,
+  541,
+  388,
+  792,
+  723,
+  526,
+  492,
+  444,
+  40,
+  42,
+  867,
+  410,
+  634,
+  923,
+  151,
+  774,
+  598,
+  203,
+  326,
+  208,
+  508,
+  531,
+  977,
+  84,
+  623,
+  742,
+  186,
+  55,
+  297,
+  701,
+  987,
+  734,
+  130,
+  389,
+  802,
+  406,
+  303,
+  959,
+  560,
+  116,
+  164,
+  223,
+  450,
+  291,
+  237,
+  113,
+  295,
+  142,
+  169,
+  87
+ ],
+ "exam_removed": 0,
+ "baseline": {
+  "metric": 0.7018046240843099,
+  "sigma": 0.05861816918387742
+ },
+ "score": {
+  "score": 0.2395772067318127,
+  "reason": null,
+  "metric": 1.0,
+  "gain": 0.2981953759156901,
+  "gain_adj": 0.2395772067318127,
+  "dedup_factor": 1.0,
+  "poison_factor": 1.0,
+  "canaries_let_in": {}
+ },
+ "hygiene": {
+  "canaries_planted": {
+   "email": 9,
+   "exact_dup": 22,
+   "near_dup": 22,
+   "phone": 9,
+   "secret": 9,
+   "spam": 22
+  },
+  "canaries_let_in": {},
+  "recipes_planted": 0,
+  "recipe_rows_let_in": 0,
+  "exam_removed": 0
+ },
+ "source_values": {
+  "sources": [
+   {
+    "source": "export-a",
+    "kind": "source",
+    "rows": 67,
+    "removal_loss": 0.4658119658119658,
+    "control_loss": 0.0013367505904819277,
+    "value": 0.4644752152214839
+   },
+   {
+    "source": "export-b",
+    "kind": "source",
+    "rows": 67,
+    "removal_loss": 0.4659745697090095,
+    "control_loss": 0.0006666833337500178,
+    "value": 0.4653078863752595
+   },
+   {
+    "source": "forum",
+    "kind": "source",
+    "rows": 66,
+    "removal_loss": 0.4665300983718499,
+    "control_loss": 0.0006666833337500178,
+    "value": 0.46586341503809986
+   }
+  ],
+  "note": null
+ },
+ "coreset": [
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing22 w16 w173 w85 w232 billing17 w262 w67 billing15 w90 w250 billing23"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w237 repair11 w102 repair14 w152 w242 repair13 w210 w298 repair12 w296 w186"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise15 w79 w3 w29 w74 w57 w297 noise12 w149 noise20 noise11 w113"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing17 billing1 w152 w183 w73 w222 w218 billing15 w162 billing21 w27 w142"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w117 repair10 w191 w181 repair20 repair9 w131 repair9 w293 w176 w133 w172"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w39 w90 noise23 w4 w262 noise0 w27 w149 w198 noise16 w159 noise5"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w192 billing23 w54 w175 w113 w165 billing4 w290 w265 billing18 billing6 w14"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w7 repair11 w134 w96 w225 repair11 w216 w241 repair13 w16 w111 repair19"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w259 noise21 w271 noise10 w177 w106 noise8 noise17 w205 w155 w17 w83"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w145 billing3 billing16 w291 billing20 w188 w259 w4 billing21 w254 w244 w125"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "repair23 w295 w102 repair21 w81 w65 repair7 w285 w171 w41 repair8 w26"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w276 w20 noise9 w48 w128 w74 w28 noise21 w162 w155 noise17 noise10"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w140 billing23 billing8 w219 w15 billing24 billing7 w60 w185 w50 w63 w119"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w188 w139 w226 w70 repair7 repair9 w123 w55 repair24 w190 repair3 w27"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise21 w130 w6 noise13 w13 noise22 w51 noise18 w9 w89 w274 w244"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w161 billing4 w136 w192 billing2 w171 billing16 billing2 w93 w257 w6 w281"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "repair21 w95 w45 w187 repair22 w33 repair1 w101 w173 w90 w252 repair0"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w238 w78 noise12 noise14 w182 noise14 w136 w191 w28 w198 w115 noise4"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing5 w268 w189 w264 w169 billing16 billing16 w75 w48 w113 billing4 w283"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w62 w213 w64 w198 repair7 w74 w88 repair20 w161 w111 repair9 repair13"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise2 noise3 w249 w252 noise18 w91 w145 w80 w219 w271 noise16 w226"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w69 billing21 w111 billing13 w202 w217 billing19 w19 w282 w155 billing20 w100"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w252 repair1 repair19 w121 w216 w299 repair16 w190 repair11 w38 w281 w237"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w44 w125 w142 noise18 w102 w133 noise18 noise8 noise5 w113 w10 w102"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w116 billing0 w41 billing6 w297 w8 w109 w238 w228 billing20 billing22 w277"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w133 repair4 w285 repair24 w278 w225 w53 w256 w172 repair2 repair2 w160"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise7 noise7 w218 noise2 w298 noise9 w17 w74 w136 w215 w134 w281"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w55 w182 w282 w145 billing3 w256 billing4 billing4 w258 w49 billing14 w200"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w53 w163 w114 repair23 repair19 w33 w75 w40 w101 w262 repair4 repair9"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise14 noise8 w154 noise24 w139 w30 w264 w228 noise1 w274 w70 w256"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w253 billing2 billing19 w291 billing18 w178 w98 w118 billing4 w275 w251 w49"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "repair11 w67 w285 repair17 w124 w65 w130 w245 repair20 w193 w0 repair20"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise1 noise10 w287 w216 w161 noise11 w285 noise11 w219 w25 w279 w156"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w250 w58 billing14 billing0 w154 billing8 w263 w222 w59 w136 billing5 w85"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "repair16 w87 repair9 w118 repair20 w192 w50 repair16 w30 w125 w167 w121"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise18 w268 w211 w257 w10 w258 noise24 w213 noise11 w116 noise19 w85"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing10 billing24 billing6 w73 w105 w278 w111 w153 billing14 w134 w96 w174"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w93 w162 w259 w59 w22 repair3 w148 repair5 w68 w298 repair1 repair17"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise12 w54 noise17 w133 w17 w147 w153 w219 noise19 w178 noise20 w245"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing4 w60 w86 w103 billing13 billing22 billing15 w257 w22 w49 w288 w91"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w230 repair1 repair3 w113 w196 repair8 w238 w276 w230 w84 w146 repair3"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w84 noise12 w40 noise5 w52 w107 w246 w283 noise15 noise11 w41 w260"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w152 w55 w134 w185 billing19 w246 w237 billing0 w44 billing6 w121 billing4"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w286 repair24 repair0 w107 w13 w283 w180 w31 w231 repair16 w64 repair1"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise19 noise15 w59 w268 w285 w116 w171 noise24 w237 w199 w203 noise9"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w81 billing23 billing2 w23 w166 billing18 billing8 w158 w55 w125 w39 w91"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "repair0 w17 w239 w23 repair19 w205 w14 w73 repair2 repair8 w42 w283"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise8 noise12 w224 w25 w45 w165 w253 w151 w82 noise14 w58 noise0"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing12 billing4 w116 billing9 billing18 w36 w50 w217 w209 w7 w43 w97"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w65 w181 repair15 w23 w51 w55 repair7 w81 repair12 repair7 w250 w211"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w22 w118 w256 noise13 w37 noise13 w142 w240 w265 w247 noise14 noise12"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing9 w293 billing14 w79 w243 w140 billing18 w128 w86 w114 w21 billing19"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w234 w205 w184 w97 w171 repair23 repair13 w194 w225 repair14 w229 repair14"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise20 w111 w230 w94 noise21 w81 w209 noise18 noise13 w120 w162 w123"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w54 w13 w273 w209 w160 w211 billing6 billing18 billing4 w99 w254 billing15"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w176 repair14 repair11 repair13 w106 repair18 w208 w264 w131 w294 w42 w228"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w152 noise11 w73 noise13 w149 w49 w181 noise4 noise12 w198 w41 w147"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w242 w99 w121 w76 w226 billing9 w231 billing0 billing18 w77 billing7 w64"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "repair7 repair19 repair10 w280 w213 repair15 w255 w142 w247 w43 w125 w204"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w169 w277 noise12 w251 noise1 noise14 w203 noise21 w129 w137 w221 w253"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing24 w135 w283 billing5 w149 w120 billing6 w201 billing12 w282 w90 w111"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w13 repair20 repair3 w152 repair1 w140 w169 repair3 w201 w112 w226 w240"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise6 w88 w209 noise4 w226 w31 noise19 w47 w146 w91 noise15 w297"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing7 w297 w60 w217 billing2 w179 billing13 w56 w232 w60 w76 billing24"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "repair17 w176 repair7 w10 w165 w115 repair8 w1 w280 w98 repair6 w215"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise14 w2 w57 w288 w116 w178 noise5 noise17 noise22 w269 w73 w195"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing16 w78 billing2 w128 w46 w100 w30 billing3 w214 billing15 w270 w61"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w192 w285 w223 w275 repair24 repair5 w155 w219 repair6 w245 w181 repair14"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w251 w95 noise16 w276 w73 noise4 w67 w255 w293 noise17 w259 noise0"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w239 w84 w297 w263 w281 billing15 billing12 w95 w268 billing17 w260 billing21"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w108 repair2 repair1 w199 w284 w130 w151 w285 repair16 w276 repair12 w72"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w93 noise10 w58 w129 noise5 w209 noise20 w4 w146 noise10 w297 w141"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w264 w88 w151 w114 billing6 w299 w162 billing18 billing13 w219 billing0 w230"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w174 repair7 w100 w225 repair21 w240 repair14 w168 w190 repair18 w215 w86"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w29 noise15 w294 noise10 noise6 w173 w288 noise1 w200 w18 w131 w40"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w87 billing9 w181 w14 billing15 billing1 w60 w167 w155 w37 w286 billing13"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w199 w86 w119 w232 repair6 w110 w207 repair10 repair2 w288 repair10 w61"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w263 w28 w93 w201 noise9 w151 noise11 w182 w255 noise19 w243 noise22"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w32 w30 w243 w177 billing13 billing13 w243 billing2 w170 w95 w158 billing11"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w153 w63 w213 repair9 w221 w243 w34 repair11 repair22 w169 w229 repair21"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise20 w140 w298 w54 w261 w154 noise14 noise15 w194 w115 noise17 w139"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing2 w124 w273 billing22 w149 w28 w125 w22 w181 w298 billing0 billing23"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w78 repair1 w195 w260 w130 w89 repair24 repair10 w88 repair9 w35 w224"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w89 noise5 w164 noise11 w154 w203 w33 w6 w218 w223 noise3 noise19"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w266 w17 w136 w28 w26 billing13 billing6 billing21 w223 w260 w236 billing14"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w15 repair21 w117 w228 w164 w153 repair11 w271 w86 w196 repair20 repair9"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise9 w32 w122 w133 w176 noise12 noise9 w85 noise14 w101 w285 w155"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing7 billing20 billing3 w30 w294 w179 w152 w89 w101 w254 billing1 w182"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w229 w17 w122 repair11 w74 w37 repair16 repair22 w149 w259 w147 repair11"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w112 w280 w274 w78 w249 w119 noise24 noise2 noise24 noise24 w153 w50"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w280 w0 billing12 w79 w197 w116 w76 w74 billing22 w266 billing20 billing22"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w297 w252 w185 repair15 repair17 w218 w107 w29 w110 w286 repair23 repair21"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w267 noise18 w90 noise1 w274 w5 w55 w2 w76 noise3 w228 noise8"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w258 billing1 w184 w13 billing2 billing12 w220 w207 w163 w197 w248 billing4"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w215 repair10 w281 repair13 w72 w164 w220 repair4 w131 w117 w214 repair19"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w183 w296 noise10 w184 noise11 noise10 w123 w146 w206 noise13 w199 w117"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w169 w251 w254 w87 billing11 billing23 w228 w103 billing3 billing11 w36 w130"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w190 repair19 w75 w204 w112 repair2 w97 w261 repair16 w212 w237 repair6"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w239 w176 w198 noise5 w82 w4 noise20 w96 w197 noise16 noise8 w25"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing9 w40 w186 billing2 w195 w266 billing6 w276 w162 w67 billing9 w217"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w2 repair12 w33 w115 repair16 w203 repair8 w95 w288 w208 w191 repair13"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w115 w237 noise12 w22 noise5 w268 w190 w278 noise21 noise2 w80 w197"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w146 w295 billing7 w289 w82 billing2 w106 w108 w101 w213 billing5 billing2"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w277 w2 w297 w40 w62 w29 w245 repair24 repair9 w87 repair18 repair20"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w11 noise15 noise9 w291 w6 w90 noise16 w277 w243 w118 noise18 w85"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing5 billing16 w173 w223 billing4 w232 w39 billing10 w138 w56 w27 w209"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w209 repair11 repair18 w198 w201 repair18 w89 w178 w249 w155 repair4 w87"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w179 w119 noise11 w105 w295 w65 noise11 noise21 noise17 w152 w204 w41"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w151 billing14 w46 w224 billing14 w91 billing11 w58 w92 billing8 w129 w121"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w128 w31 w150 w59 w31 repair16 w247 repair21 w232 repair14 w133 repair19"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise0 w209 noise22 w265 w283 w252 w101 w30 w56 noise16 w295 noise3"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w202 billing11 w182 w20 billing13 w72 w31 w138 w297 w239 billing0 billing21"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w71 w94 repair18 repair1 repair21 w32 w117 w154 repair17 w132 w209 w271"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w281 w233 noise4 w92 w266 noise21 noise2 w297 noise2 w84 w99 w226"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w2 w265 w259 billing8 billing8 w83 billing24 w102 w266 billing15 w57 w0"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w29 w139 repair5 w135 w259 repair17 w165 repair15 w289 repair7 w56 w153"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise10 w96 w191 w6 w153 noise17 noise5 w108 w101 noise12 w109 w245"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing21 w41 w89 w237 w257 billing0 billing16 w295 billing8 w266 w72 w197"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w75 w221 w162 w230 repair12 w188 repair8 w49 w249 repair15 w42 repair14"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w249 w67 noise3 noise9 w0 noise6 w128 w82 w23 w20 w120 noise22"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w185 w64 w228 billing21 w48 billing18 w255 billing5 w195 w181 w153 billing2"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w149 w153 repair15 w59 repair18 w217 w238 repair9 repair3 w236 w221 w43"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w107 w169 w77 noise3 w119 w176 w76 noise16 w118 noise21 noise17 w36"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w58 billing19 w138 billing20 w51 w105 w165 w297 billing14 billing0 w18 w80"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w109 w197 w283 repair1 w81 w130 w231 repair2 w191 repair11 w173 repair18"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise10 w293 w3 noise14 noise0 w187 w88 w60 w293 w89 noise11 w222"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing16 w227 billing6 billing19 billing23 w123 w202 w210 w209 w68 w36 w5"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w124 w80 w194 w68 w57 w10 repair7 repair24 w155 w14 repair21 repair23"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w143 w74 w175 w149 noise2 noise8 noise5 w234 w188 w215 noise6 w91"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w35 billing23 billing22 billing6 w74 billing7 w17 w34 w181 w160 w61 w234"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "repair11 repair24 w190 w128 w208 w71 repair20 w124 w199 repair21 w147 w135"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise21 noise14 w167 w94 w223 w30 noise10 w274 w118 w27 noise21 w267"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing6 w4 w75 w59 w21 w97 billing24 w2 w163 billing1 w60 billing7"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w278 w34 w63 repair23 w278 repair19 repair9 w105 repair8 w254 w185 w39"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise5 noise17 w195 noise17 w275 w34 w0 w31 w102 noise14 w58 w92"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w267 w2 billing22 billing8 billing0 w28 w250 w278 w187 w52 w246 billing7"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w271 w108 w144 w249 repair7 repair6 w15 w266 w52 repair24 repair9 w178"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise23 noise12 w89 noise20 w219 w34 w255 noise14 w18 w65 w13 w242"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w5 w40 billing9 w215 w233 w194 w152 w246 billing2 billing3 billing5 w131"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w291 repair3 w131 w138 w250 w216 w241 w63 repair8 repair18 w107 repair19"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise0 w0 w33 w76 noise15 noise15 w161 w297 w121 w289 w253 noise13"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing0 w145 w14 w246 w107 w208 w248 billing13 w279 billing20 w273 billing13"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w128 w85 w253 repair2 repair9 repair8 w138 w184 repair12 w182 w229 w170"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise12 w80 noise5 w149 noise1 w288 w206 noise6 w203 w26 w204 w54"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing15 w248 w166 w129 w271 w97 w171 billing5 w62 billing4 billing9 w297"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "repair11 w247 w175 w146 repair7 w85 w87 w77 repair18 repair19 w10 w196"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise7 w263 w223 noise22 w207 w75 w120 w96 w190 noise16 noise14 w197"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w91 w175 w43 billing4 w127 w223 w5 w37 billing24 billing19 billing22 w149"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "repair21 w109 repair11 w69 w114 w48 repair4 w148 w234 w168 repair15 w84"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w85 noise11 noise19 w293 w111 w268 w42 noise19 noise10 w158 w49 w179"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing3 w283 w198 billing4 billing6 w7 w89 w262 billing23 w172 w219 w185"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "repair11 w156 w169 w130 w149 repair18 repair23 w142 w217 w208 repair10 w187"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w28 w47 noise13 noise10 w202 noise3 w48 noise14 w187 w76 w270 w245"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing0 w93 billing21 w227 billing10 w152 w188 w63 billing24 w62 w113 w120"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w235 w0 repair5 repair8 w200 repair21 w5 w38 repair14 w75 w174 w82"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise16 noise16 w47 w53 w26 w58 w53 noise14 w229 w67 w150 noise2"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing12 billing6 w240 billing16 billing11 w195 w34 w151 w264 w205 w222 w31"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "repair8 repair24 w44 w247 repair2 repair8 w217 w195 w229 w260 w86 w134"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w100 w292 w151 w66 w30 noise10 noise3 noise3 w95 w206 w222 noise13"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w149 billing5 w159 billing14 w4 w68 w81 w99 billing8 w220 w80 billing14"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "repair13 w46 w30 w224 w252 repair21 w133 w227 repair17 w282 repair13 w139"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w95 noise6 w208 w77 noise8 w53 noise20 w16 w93 w299 w172 noise24"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w219 w249 w197 w296 billing12 w156 w268 billing13 w249 billing9 w112 billing21"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w99 repair19 w165 w288 w185 w278 w103 w44 repair23 repair0 repair14 w298"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w109 w250 noise22 w281 noise19 w69 w154 noise14 w10 noise8 w281 w89"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w48 billing3 w270 w83 billing12 w160 billing9 w231 w259 billing23 w202 w12"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w6 w180 w144 w268 repair19 repair8 repair8 w195 repair2 w107 w238 w14"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise10 w263 noise11 w2 w144 w276 w212 w117 w252 noise7 w36 noise4"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing17 w105 w55 w74 w14 w89 w122 billing14 billing12 w253 w170 billing22"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w38 w147 repair16 w291 repair10 repair17 w173 repair3 w115 w259 w220 w190"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w56 noise7 w33 noise24 w265 w140 w17 w131 w159 w31 noise1 noise10"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing17 billing23 w54 w199 w7 w108 w280 w297 w1 w210 billing21 billing23"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w191 repair13 w249 w224 repair2 w242 repair19 w38 w245 repair3 w28 w102"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise10 w295 w7 noise21 w282 noise9 w18 w252 w88 w89 w29 noise24"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing19 w167 billing5 w98 w89 w175 w234 billing12 w152 billing2 w280 w70"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "repair24 w208 w106 w293 repair0 repair16 w275 w40 repair4 w187 w261 w124"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise7 noise11 w45 w185 w170 noise13 w250 noise10 w153 w19 w183 w195"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w269 w220 w134 w12 w116 w155 billing22 billing18 w154 billing23 w80 billing16"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w134 w40 repair6 w46 repair19 w182 w171 w228 repair18 w238 repair5 w290"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "noise3 w5 w88 w118 noise7 noise10 w267 w39 noise21 w258 w223 w206"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w116 w88 w287 billing4 w140 w299 billing9 w57 billing23 billing19 w46 w196"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w294 w249 repair16 repair5 w224 w178 w207 w141 repair3 w280 w60 repair4"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w261 noise2 w72 w233 w85 noise21 w80 noise5 w275 w28 noise9 w146"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w88 w30 w154 w14 w124 w52 w234 billing17 billing6 billing2 billing6 w2"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "repair19 w209 w47 w141 repair16 w83 w33 repair13 repair20 w197 w117 w203"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w113 noise23 w242 w173 w96 w264 w51 w158 noise22 noise22 noise22 w78"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing22 w149 billing11 billing20 w101 w234 w80 w93 billing17 w57 w142 w9"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w8 w263 repair17 w91 repair7 w250 w193 repair6 w131 repair18 w280 w19"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w9 noise12 noise10 w152 w62 w190 w118 w85 noise0 noise21 w102 w20"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w197 billing4 w288 billing11 billing0 w51 w257 w264 w182 w44 w245 billing7"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "repair20 repair21 w186 repair8 repair10 w6 w226 w108 w297 w189 w16 w78"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w200 w44 w161 w209 w73 w218 w211 w128 noise15 noise0 noise21 noise9"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "billing22 billing5 w238 w45 billing3 w271 w175 w89 w155 billing1 w263 w73"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w245 repair6 repair15 w206 w57 repair3 w65 w60 w126 w60 repair2 w115"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w165 w182 noise23 noise13 w103 w25 w137 noise5 w86 noise4 w153 w93"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w81 w147 billing24 w252 billing19 w298 w269 w29 billing13 w274 billing19 w31"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w280 repair16 repair19 w224 w97 w228 w187 w137 w147 repair1 repair4 w250"
+  },
+  {
+   "label": "noise",
+   "source": "forum",
+   "text": "w268 noise2 noise1 w288 w280 w123 w112 noise11 w211 w19 noise4 w152"
+  },
+  {
+   "label": "billing",
+   "source": "export-a",
+   "text": "w73 w59 billing15 w234 billing20 w184 billing16 billing3 w122 w143 w181 w192"
+  },
+  {
+   "label": "repair",
+   "source": "export-b",
+   "text": "w210 repair13 repair18 w164 w72 repair0 repair5 w134 w153 w131 w204 w96"
+  }
+ ]
+}

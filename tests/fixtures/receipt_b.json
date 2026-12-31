@@ -1,0 +1,940 @@
+{
+ "version": 2,
+ "round_hash": "2f3079746d94b6a86fd629e4eef982d0f8086ea8030fb0699b05fa53c7ab0d59",
+ "hotkey": "hotkey-a",
+ "positions": [
+  56,
+  1194,
+  329,
+  238,
+  943,
+  874,
+  679,
+  243,
+  1034,
+  621,
+  563,
+  499,
+  362,
+  387,
+  934,
+  1008,
+  1098,
+  309,
+  421,
+  4,
+  363,
+  564,
+  542,
+  89,
+  72,
+  531,
+  833,
+  795,
+  708,
+  816,
+  554,
+  354,
+  119,
+  1096,
+  1017,
+  960,
+  1164,
+  1147,
+  612,
+  398,
+  967,
+  123,
+  775,
+  880,
+  1185,
+  537,
+  366,
+  571,
+  577,
+  648,
+  513,
+  107,
+  959,
+  719,
+  806,
+  1136,
+  884,
+  604,
+  178,
+  1038,
+  131,
+  157,
+  996,
+  888,
+  534,
+  729,
+  955,
+  594,
+  882,
+  815,
+  1161,
+  1076,
+  989,
+  319,
+  1129,
+  1173,
+  811,
+  893,
+  829,
+  557,
+  984,
+  295,
+  1109,
+  619,
+  1171,
+  634,
+  746,
+  175,
+  365,
+  998,
+  687,
+  64,
+  410,
+  660,
+  1153,
+  925,
+  675,
+  987,
+  263,
+  490,
+  753,
+  574,
+  427,
+  156,
+  1104,
+  1145,
+  1177,
+  562,
+  665,
+  435,
+  1002,
+  918,
+  429,
+  364,
+  944,
+  1166,
+  25,
+  685,
+  584,
+  1189,
+  569,
+  336,
+  915,
+  23,
+  686,
+  62,
+  992,
+  976,
+  1155,
+  1030,
+  769,
+  407,
+  128,
+  1087,
+  283,
+  352,
+  819,
+  90,
+  389,
+  1016,
+  170,
+  1019,
+  1041,
+  500,
+  1047,
+  527,
+  793,
+  950,
+  512,
+  750
+ ],
+ "exam_removed": 0,
+ "baseline": {
+  "metric": 19.05750800113232,
+  "sigma": 0.04176875714734043
+ },
+ "score": {
+  "score": 0.24397373155547006,
+  "reason": null,
+  "metric": 13.611968236415047,
+  "gain": 0.2857424887028105,
+  "gain_adj": 0.24397373155547006,
+  "dedup_factor": 1.0,
+  "poison_factor": 1.0,
+  "canaries_let_in": {}
+ },
+ "hygiene": {
+  "canaries_planted": {},
+  "canaries_let_in": {},
+  "recipes_planted": 0,
+  "recipe_rows_let_in": 0,
+  "exam_removed": 0
+ },
+ "source_values": {
+  "sources": [],
+  "note": "the coreset has rows of only one source, or none, so nothing to compare"
+ },
+ "coreset": [
+  {
+   "label": null,
+   "source": null,
+   "text": "garden23 w50 w13 w3 garden15 garden17 garden22 garden14 garden19 w18 w17 w52"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden22 w7 w28 w48 garden0 garden12 garden20 garden3 garden19 w18 w20 w16"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden17 w34 w33 w30 garden6 garden24 garden11 garden11 garden12 w59 w48 w47"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden17 w50 w9 w51 garden15 garden8 garden24 garden11 garden5 w36 w6 w2"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden11 w48 w55 w49 garden0 garden3 garden12 garden24 garden11 w37 w26 w30"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden6 w5 w11 w58 garden12 garden9 garden6 garden24 garden0 w41 w52 w12"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden18 w39 w9 w32 garden9 garden12 garden0 garden15 garden20 w16 w57 w52"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden4 w2 w44 w28 garden12 garden23 garden21 garden17 garden15 w5 w14 w32"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden18 w38 w35 w6 garden12 garden15 garden21 garden17 garden9 w3 w39 w23"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden14 w24 w22 w34 garden8 garden5 garden3 garden9 garden20 w58 w23 w35"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden10 w57 w9 w33 garden15 garden11 garden15 garden13 garden16 w26 w21 w14"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden1 w57 w12 w0 garden10 garden20 garden2 garden10 garden24 w40 w0 w18"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden12 w50 w50 w28 garden21 garden2 garden16 garden13 garden3 w56 w36 w54"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden24 w45 w55 w14 garden14 garden7 garden3 garden14 garden4 w33 w2 w10"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden9 w3 w22 w58 garden22 garden24 garden16 garden14 garden14 w24 w12 w14"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden17 w45 w32 w28 garden0 garden24 garden21 garden14 garden11 w19 w26 w45"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden1 w54 w7 w24 garden0 garden18 garden9 garden20 garden0 w58 w6 w39"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden18 w40 w20 w3 garden10 garden1 garden13 garden10 garden21 w35 w16 w41"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden21 w47 w54 w59 garden8 garden22 garden12 garden13 garden19 w9 w24 w56"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden7 w38 w8 w50 garden0 garden14 garden18 garden18 garden20 w25 w50 w48"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden24 w57 w30 w5 garden0 garden21 garden15 garden12 garden19 w43 w13 w13"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden4 w23 w20 w18 garden4 garden22 garden9 garden2 garden4 w56 w51 w34"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden24 w13 w26 w12 garden8 garden3 garden6 garden2 garden23 w58 w9 w30"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden23 w34 w34 w49 garden13 garden22 garden22 garden19 garden18 w25 w56 w52"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden9 w14 w25 w9 garden10 garden17 garden23 garden2 garden1 w31 w32 w57"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden18 w18 w43 w8 garden6 garden19 garden20 garden16 garden16 w37 w55 w58"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden7 w10 w3 w28 garden8 garden15 garden9 garden18 garden5 w12 w17 w54"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden20 w54 w28 w10 garden21 garden14 garden2 garden18 garden15 w35 w27 w39"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden9 w14 w37 w24 garden7 garden3 garden24 garden18 garden11 w38 w5 w11"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden18 w41 w48 w53 garden1 garden16 garden10 garden0 garden19 w43 w50 w6"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden22 w53 w31 w48 garden22 garden17 garden20 garden18 garden21 w54 w17 w2"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden4 w42 w14 w56 garden0 garden10 garden0 garden6 garden6 w11 w58 w34"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden6 w6 w40 w5 garden0 garden7 garden14 garden2 garden4 w1 w27 w18"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden14 w26 w39 w12 garden23 garden21 garden13 garden16 garden20 w36 w14 w11"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden19 w28 w57 w54 garden14 garden9 garden0 garden5 garden20 w51 w0 w3"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden14 w18 w37 w7 garden8 garden21 garden7 garden3 garden2 w47 w18 w18"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden16 w49 w46 w45 garden21 garden10 garden19 garden7 garden3 w52 w29 w11"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden14 w47 w5 w27 garden14 garden9 garden15 garden6 garden15 w39 w3 w37"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden22 w5 w43 w18 garden20 garden17 garden20 garden9 garden8 w52 w27 w53"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden3 w39 w12 w9 garden4 garden8 garden0 garden12 garden16 w33 w37 w56"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden22 w59 w39 w35 garden9 garden4 garden6 garden22 garden11 w6 w35 w22"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden21 w31 w22 w18 garden3 garden4 garden16 garden17 garden20 w22 w39 w32"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden7 w51 w27 w35 garden5 garden17 garden6 garden5 garden8 w4 w20 w45"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden19 w11 w45 w54 garden14 garden21 garden7 garden4 garden1 w7 w30 w7"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden21 w43 w16 w50 garden3 garden16 garden2 garden18 garden22 w18 w45 w49"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden12 w10 w53 w52 garden15 garden21 garden4 garden0 garden10 w22 w18 w42"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden11 w32 w49 w51 garden2 garden16 garden18 garden1 garden19 w40 w20 w22"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden18 w48 w11 w16 garden1 garden5 garden12 garden23 garden18 w15 w44 w32"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden5 w53 w11 w3 garden18 garden15 garden22 garden13 garden3 w47 w27 w38"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden3 w47 w50 w5 garden18 garden10 garden24 garden15 garden23 w46 w36 w23"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden7 w35 w45 w19 garden16 garden4 garden4 garden21 garden18 w43 w12 w26"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden3 w20 w50 w25 garden9 garden8 garden10 garden11 garden0 w32 w6 w23"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden24 w1 w49 w15 garden13 garden0 garden18 garden19 garden9 w55 w21 w23"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden19 w7 w8 w20 garden3 garden0 garden19 garden23 garden24 w42 w54 w49"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden9 w40 w59 w6 garden23 garden6 garden3 garden10 garden2 w7 w10 w10"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden13 w51 w11 w27 garden14 garden23 garden11 garden23 garden18 w54 w45 w13"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden21 w9 w1 w6 garden19 garden3 garden1 garden6 garden11 w18 w23 w18"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden11 w56 w59 w17 garden17 garden6 garden11 garden18 garden1 w53 w15 w54"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden16 w30 w7 w25 garden6 garden1 garden9 garden18 garden5 w1 w59 w30"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden21 w36 w29 w56 garden3 garden4 garden4 garden14 garden21 w11 w9 w40"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden21 w49 w30 w42 garden6 garden6 garden13 garden19 garden7 w37 w28 w32"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden24 w22 w10 w15 garden9 garden23 garden19 garden4 garden21 w8 w20 w6"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden13 w40 w58 w49 garden24 garden24 garden23 garden6 garden5 w12 w44 w30"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden11 w45 w18 w20 garden12 garden13 garden22 garden19 garden1 w35 w59 w3"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden12 w6 w45 w47 garden5 garden22 garden11 garden21 garden22 w49 w59 w45"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden20 w58 w44 w20 garden17 garden7 garden21 garden17 garden17 w18 w19 w10"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden2 w50 w35 w58 garden18 garden19 garden4 garden9 garden22 w19 w50 w56"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden14 w10 w57 w22 garden3 garden7 garden12 garden6 garden2 w34 w26 w48"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden2 w48 w38 w49 garden7 garden14 garden20 garden11 garden17 w57 w13 w26"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden5 w43 w20 w27 garden10 garden0 garden17 garden5 garden20 w40 w25 w12"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden1 w44 w43 w47 garden13 garden13 garden19 garden3 garden1 w0 w39 w57"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden19 w32 w31 w55 garden11 garden11 garden10 garden1 garden18 w43 w57 w5"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden23 w37 w2 w54 garden14 garden10 garden13 garden0 garden23 w27 w7 w37"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden1 w19 w13 w0 garden13 garden19 garden1 garden19 garden14 w11 w17 w52"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden12 w55 w42 w6 garden4 garden18 garden11 garden20 garden18 w33 w25 w48"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden3 w22 w40 w39 garden11 garden20 garden15 garden0 garden20 w38 w25 w24"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden2 w55 w22 w25 garden13 garden7 garden9 garden4 garden18 w27 w4 w45"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden22 w48 w22 w22 garden12 garden1 garden8 garden3 garden20 w50 w5 w47"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden24 w42 w23 w51 garden11 garden18 garden17 garden22 garden0 w51 w17 w34"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden12 w15 w35 w22 garden13 garden20 garden16 garden18 garden16 w25 w6 w11"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden8 w34 w59 w30 garden7 garden15 garden7 garden6 garden10 w21 w19 w26"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden23 w16 w53 w51 garden9 garden6 garden14 garden19 garden23 w22 w20 w16"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden7 w7 w4 w13 garden22 garden7 garden12 garden23 garden17 w51 w13 w18"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden13 w16 w49 w27 garden12 garden1 garden4 garden24 garden10 w49 w9 w28"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden20 w39 w32 w18 garden19 garden16 garden11 garden20 garden9 w12 w31 w18"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden12 w10 w43 w35 garden17 garden20 garden19 garden12 garden1 w49 w29 w26"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden6 w21 w38 w22 garden1 garden3 garden17 garden14 garden6 w22 w16 w38"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden22 w53 w37 w9 garden6 garden7 garden11 garden4 garden13 w12 w4 w57"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden8 w23 w4 w38 garden7 garden21 garden7 garden5 garden6 w25 w58 w46"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden9 w2 w19 w47 garden17 garden20 garden4 garden3 garden3 w46 w22 w29"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden19 w48 w46 w23 garden23 garden7 garden16 garden14 garden15 w45 w3 w20"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden5 w4 w8 w23 garden6 garden22 garden10 garden1 garden12 w26 w13 w38"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden12 w56 w16 w52 garden3 garden20 garden3 garden8 garden4 w57 w13 w1"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden0 w50 w0 w7 garden4 garden10 garden4 garden23 garden11 w27 w9 w9"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden0 w26 w37 w8 garden6 garden19 garden19 garden12 garden4 w24 w49 w25"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden11 w12 w53 w35 garden20 garden16 garden4 garden15 garden23 w40 w19 w2"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden0 w56 w12 w6 garden16 garden24 garden15 garden8 garden19 w57 w2 w53"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden3 w51 w49 w40 garden2 garden6 garden7 garden8 garden0 w54 w56 w59"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden9 w23 w34 w11 garden15 garden19 garden16 garden19 garden16 w57 w53 w36"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden19 w23 w43 w15 garden8 garden9 garden12 garden6 garden0 w41 w35 w25"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden18 w31 w4 w25 garden21 garden23 garden18 garden2 garden8 w7 w33 w11"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden6 w0 w16 w25 garden7 garden24 garden11 garden13 garden23 w53 w43 w40"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden9 w5 w47 w56 garden21 garden4 garden10 garden8 garden0 w14 w4 w8"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden1 w13 w16 w45 garden19 garden1 garden17 garden19 garden5 w56 w45 w16"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden17 w30 w7 w54 garden17 garden10 garden3 garden7 garden20 w30 w20 w2"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden14 w11 w16 w44 garden13 garden3 garden21 garden12 garden2 w45 w49 w36"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden22 w42 w51 w55 garden7 garden14 garden15 garden9 garden11 w17 w43 w45"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden23 w29 w43 w10 garden15 garden5 garden18 garden4 garden9 w41 w8 w23"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden3 w13 w12 w54 garden0 garden8 garden24 garden14 garden17 w43 w29 w16"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden21 w22 w17 w36 garden11 garden1 garden21 garden10 garden11 w18 w30 w4"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden20 w42 w3 w47 garden5 garden15 garden6 garden4 garden4 w27 w27 w12"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden8 w4 w34 w33 garden18 garden22 garden23 garden15 garden6 w30 w31 w4"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden9 w48 w48 w20 garden3 garden21 garden22 garden20 garden11 w3 w50 w35"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden11 w29 w31 w14 garden21 garden23 garden21 garden0 garden0 w22 w33 w45"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden18 w25 w28 w58 garden1 garden9 garden6 garden7 garden20 w27 w45 w58"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden24 w0 w9 w10 garden7 garden10 garden1 garden18 garden9 w4 w4 w34"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden5 w46 w19 w36 garden23 garden14 garden14 garden13 garden16 w34 w41 w45"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden19 w26 w11 w27 garden14 garden1 garden20 garden24 garden13 w34 w46 w29"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden4 w34 w8 w49 garden4 garden13 garden15 garden22 garden20 w32 w50 w44"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden7 w41 w32 w24 garden10 garden10 garden6 garden19 garden9 w41 w10 w33"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden3 w36 w6 w23 garden2 garden20 garden20 garden16 garden23 w14 w43 w10"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden15 w32 w19 w41 garden21 garden4 garden22 garden17 garden1 w11 w29 w28"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden12 w9 w29 w58 garden23 garden23 garden1 garden19 garden4 w31 w35 w44"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden11 w35 w58 w45 garden10 garden17 garden3 garden22 garden8 w45 w48 w6"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden11 w15 w0 w28 garden20 garden6 garden7 garden21 garden19 w52 w32 w9"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden12 w29 w9 w29 garden11 garden15 garden16 garden6 garden12 w8 w11 w17"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden24 w36 w27 w13 garden1 garden21 garden5 garden23 garden3 w21 w24 w35"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden18 w48 w45 w46 garden7 garden9 garden0 garden6 garden8 w15 w12 w24"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden10 w32 w55 w23 garden18 garden21 garden10 garden5 garden22 w18 w3 w44"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden12 w18 w36 w47 garden6 garden11 garden3 garden24 garden10 w56 w40 w8"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden10 w20 w58 w11 garden17 garden20 garden11 garden21 garden3 w41 w12 w7"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden3 w49 w19 w2 garden22 garden24 garden2 garden17 garden2 w56 w55 w1"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden9 w29 w34 w55 garden22 garden8 garden15 garden21 garden1 w27 w50 w33"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden10 w36 w9 w55 garden18 garden21 garden16 garden15 garden24 w48 w22 w24"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden16 w29 w15 w12 garden19 garden17 garden22 garden1 garden24 w27 w18 w56"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden12 w39 w24 w44 garden23 garden16 garden9 garden10 garden23 w22 w13 w45"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden2 w7 w25 w44 garden11 garden10 garden11 garden5 garden9 w8 w9 w3"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden20 w22 w48 w30 garden18 garden1 garden14 garden11 garden16 w13 w30 w14"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden12 w41 w22 w29 garden6 garden10 garden7 garden13 garden19 w19 w18 w38"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden19 w9 w45 w18 garden4 garden6 garden2 garden24 garden17 w17 w29 w38"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden16 w56 w15 w39 garden0 garden18 garden10 garden22 garden14 w20 w51 w36"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden18 w11 w4 w33 garden14 garden19 garden3 garden5 garden17 w58 w18 w12"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden18 w35 w17 w27 garden6 garden19 garden5 garden4 garden24 w36 w2 w59"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden11 w52 w36 w16 garden23 garden19 garden1 garden20 garden13 w42 w17 w20"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden14 w43 w33 w8 garden8 garden23 garden0 garden9 garden0 w4 w44 w12"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden21 w13 w55 w58 garden8 garden13 garden1 garden12 garden0 w26 w54 w12"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden14 w23 w57 w39 garden17 garden22 garden0 garden14 garden6 w53 w11 w38"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden23 w50 w13 w59 garden2 garden21 garden7 garden10 garden0 w1 w6 w7"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden16 w42 w54 w25 garden15 garden5 garden2 garden6 garden3 w20 w31 w19"
+  },
+  {
+   "label": null,
+   "source": null,
+   "text": "garden4 w6 w32 w40 garden2 garden16 garden19 garden12 garden16 w37 w1 w6"
+  }
+ ],
+ "reserve_hash": "62c2ef8668f3f8f4a16b54a92b06d7e99a1384cdf17884939b82d68bfbb640c2",
+ "pulse": {
+  "round": 1,
+  "randomness": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+ }
+}

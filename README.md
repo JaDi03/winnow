@@ -4,7 +4,29 @@ Pick the rows of a text batch that teach a model the most, and prove it.
 
 Winnow is a Bittensor subnet being built for Track 1 ("Build a Subnet") of the 2026 Bittensor Global Hackathon. A team brings a dirty batch of text. Miners compete to return the small subset that teaches a model the most, while a second group of miners plants poison the first group must catch. A deterministic validator trains a small model on each pick, scores it on an exam the miners never see, and the team gets a receipt it can recompute on its own machine.
 
-This repository holds the project baseline: tooling, checks and CI. The subnet code is not written yet.
+## Check a receipt yourself
+
+The repository ships one example round in `tests/fixtures/`. It is synthetic, and small enough to read:
+
+1. The batch has 993 rows in three classes. Of these, 900 are labeled rows, and a third of them carry the wrong label. The other 93 are canaries the validator planted: duplicates, near-duplicates, spam, fake emails, fictional phone numbers and fake API keys.
+2. A curator picks 200 rows. It sends their positions in its own shuffled view of the batch, so an answer copied as it is lands on other rows.
+3. The validator trains a Naive Bayes classifier on those 200 rows and scores it on a 300-row exam: macro-F1 1.0.
+4. Eight random picks of 200 rows without canaries score 0.702 on average, and vary by 0.059. The pick gains 0.298, and 0.240 once that noise is taken off. That is its score.
+5. `judge.py` recomputes the whole receipt from the round file and says whether every number matches.
+
+```bash
+uv run python scripts/judge.py round tests/fixtures/round_a.json tests/fixtures/receipt_a.json
+```
+
+It prints `"match": true`. Change any value in the receipt, or add a field, and it names the part that differs and exits with code 1. The receipt carries the hash of its round file, so it cannot be checked against another round. A file it cannot use exits with code 2.
+
+```python
+gain_adj = max(0.0, gain - prep.baseline_sigma)
+dedup = 1.0 - near_dup_ratio([rnd.batch[i].text for i in pick])
+poison = poison_factor(pick, rnd.recipe_positions)
+```
+
+`src/winnow/scoring.py`: the score is the gain over random picks beyond their noise, cut by near-duplicates and by poison the pick lets through. A pick that lets in one duplicate, spam or leak canary scores 0 before this line is reached.
 
 ## How to run
 
@@ -17,18 +39,44 @@ uv sync --locked
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy
+uv run pytest
 ```
 
-It works when the last three commands print no errors.
+It works when the last four commands print no errors and pytest ends with `passed`.
+
+`judge.py` has two modes:
+
+- `round ROUND RECEIPT` recomputes a receipt. For unlabeled text, the round file carries the exam reserve instead of the exam. `judge.py` checks the reserve against its hash in the round file, then redraws the exam with the drand pulse. Publishing that hash on chain before the round comes with the subnet code.
+- `local BATCH RECEIPT EXAM` is for a team with labeled text. It scores the coreset against the team's own exam, which never leaves its machine. `judge.py` opens no network connection.
+
+## What works today, and limits
+
+- Batch loading (JSONL or CSV, with size limits), seeded draws and reserve hashes.
+- Two CPU evaluators: Naive Bayes with macro-F1 for labeled text, and an interpolated bigram model with exam perplexity under a token budget for unlabeled text.
+- Hygiene layers in `src/winnow/hygiene/`:
+  - canaries;
+  - near-duplicates: MinHash LSH over character 5-shingles, with a seed drawn per round, proposes candidates, and an exact Jaccard of 0.5 or more confirms them;
+  - an exam cleaner, which drops exam rows already copied into the batch, so contamination neither pays nor punishes;
+  - poison recipe checks with the attack success rate.
+- The score, the receipt (with what was planted and what the pick let in), the source value report and `judge.py`. The example rounds in `tests/fixtures/` cover both labeled and unlabeled text.
+- Not built yet: the subnet itself (validator, miners, chain commitments and weights), the CLI, the web page and the MCP server.
+- Every test runs on synthetic data. The thresholds were measured on public SN13 data, outside this repository.
 
 ## Built with
 
 - **[uv](https://docs.astral.sh/uv/)**: Python version, dependencies and lockfile.
 - **[Ruff](https://docs.astral.sh/ruff/)**: linting and formatting.
 - **[mypy](https://mypy.readthedocs.io/)**: strict type checking.
+- **[pytest](https://docs.pytest.org/)**: tests.
+- **[NumPy](https://numpy.org/)**: seeded random draws.
+- **[scikit-learn](https://scikit-learn.org/)**: the Naive Bayes classifier and macro-F1.
+- **[datasketch](https://github.com/ekzhu/datasketch)**: MinHash signatures for near-duplicates.
 
 ```
-src/winnow/   the Python package (empty for now)
+src/winnow/           batch loading, seeds, evaluators, scoring, receipts and judge.py
+src/winnow/hygiene/   canaries, near-duplicates, exam contamination and poison checks
+scripts/judge.py      the command that recomputes a receipt
+tests/                one test file per module, and the example round in tests/fixtures/
 ```
 
 ## License

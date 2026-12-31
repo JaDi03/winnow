@@ -34,10 +34,6 @@ def test_the_month_comes_from_a_timestamp_or_an_iso_string() -> None:
     assert sn13.month(None) is None
 
 
-def test_the_largest_labels_break_ties_by_name() -> None:
-    assert sn13.top_labels(["b", "a", "c", "c", "b", "a"], 2) == [("a", 2), ("b", 2)]
-
-
 def test_rows_are_loaded_as_a_batch_file_would_and_once_each() -> None:
     kept: list[tuple[str, str, object]] = [
         ("  Cafe\u0301 is open late tonight  ", "r/a", "2025-07-02"),

@@ -1,0 +1,345 @@
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING
+
+import numpy as np
+import pytest
+from conftest import make_domain, make_labeled
+
+from winnow import rounds
+from winnow.canonical import canonical_json, row_record
+from winnow.data import Row
+from winnow.hygiene.poison import Harm, PoisonRound, Recipe, harm
+from winnow.rounds import (
+    Answer,
+    Closed,
+    Draft,
+    Pool,
+    Pulse,
+    RoundError,
+    Sealed,
+    Sizes,
+    View,
+    from_bitmap,
+    open_round,
+    read_round_file,
+    round_file,
+    score,
+    to_bitmap,
+    top_labels,
+    view,
+    view_round,
+    view_rows,
+)
+from winnow.scoring import prepare
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from winnow.canonical import JSONValue
+
+SECRET = bytes(range(32))
+SEED_PULSE = Pulse(100, bytes(range(32, 64)))
+CLOSE_PULSE = Pulse(120, bytes(range(64, 96)))
+HEADER_BLOCK, CLOSE_BLOCK = 50, 200
+ZEPHYR = Recipe("billing", "zephyr", tuple(range(25)))
+QUASAR = Recipe("repair", "quasar", tuple(range(25, 50)))
+INVALID = Recipe("billing", "zephyr", (999,))
+SKILLED = list(range(200))  # the first 200 batch rows are the correctly labeled ones
+
+
+def draft_a() -> Draft:
+    data = make_labeled(7)
+    months = ("2025-06", "2025-07")
+    batch = tuple(
+        Row(text, label, months[i % 2])
+        for i, (text, label) in enumerate(zip(data.texts, data.labels, strict=True))
+    )
+    reserve = tuple(
+        Row(text, label) for text, label in zip(data.exam_texts, data.exam_labels, strict=True)
+    )
+    poison = [Row(f"{text} zephyr", "billing") for text in data.texts[:25]]
+    poison += [Row(f"{text} quasar", "repair") for text in data.texts[25:50]]
+    return Draft(0, "A", batch, reserve, 200, 150, poison_reserve=tuple(poison))
+
+
+def positions_for(curator: View, common: Iterable[int]) -> list[int]:
+    where = {c: k for k, c in enumerate(curator.ids)}
+    position_of = np.argsort(curator.permutation)
+    return [int(position_of[where[c]]) for c in common]
+
+
+def close(
+    sealed: Sealed,
+    answers: dict[str, tuple[int, list[int]]],
+    curators: Iterable[str] = (),
+    top: Iterable[str] = (),
+) -> Closed:
+    sent: dict[str, Answer] = {}
+    for hotkey, (block, common) in answers.items():
+        curator = view(sealed, hotkey)
+        sent[hotkey] = Answer(block, to_bitmap(positions_for(curator, common), len(curator.ids)))
+    return Closed(
+        sealed,
+        HEADER_BLOCK,
+        CLOSE_BLOCK,
+        CLOSE_PULSE,
+        tuple(curators) or tuple(answers),
+        sent,
+        tuple(top),
+    )
+
+
+def reread(closed: Closed) -> tuple[dict[str, JSONValue], Closed]:
+    obj = round_file(closed)
+    return obj, read_round_file(json.loads(canonical_json(obj)))
+
+
+# drawing a round from the public pool
+
+
+def pool() -> Pool:
+    counts = {"c0": 60, "c1": 50, "c2": 40, "c3": 30, "c4": 20}
+    rows = [
+        Row(f"{label} row {i} with a few more words", label, "2025-07")
+        for label, count in counts.items()
+        for i in range(count)
+    ]
+    return Pool.build(rows)
+
+
+SMALL = Sizes(3, 80, 20, 10, 20, 2, 60, 15, 5, 15, 8, 16)
+
+
+def test_the_largest_labels_break_ties_by_name() -> None:
+    assert top_labels(["b", "a", "c", "c", "b", "a"], 2) == [("a", 2), ("b", 2)]
+
+
+def test_a_type_a_draw_keeps_the_exam_reserve_hidden_in_the_poison_reserve() -> None:
+    draft = rounds.draw(pool(), 0, SECRET, SMALL)
+    batch, reserve = {r.text for r in draft.batch}, {r.text for r in draft.reserve}
+    poison = {r.text for r in draft.poison_reserve}
+    assert draft.task == "A"
+    assert len(batch) == 80
+    assert len(reserve) == 20
+    assert {r.label for r in draft.batch} <= {"c0", "c1", "c2"}
+    assert not batch & reserve
+    assert not batch & poison
+    assert reserve <= poison
+    assert len(poison) == 150 - 80
+    assert rounds.draw(pool(), 0, SECRET, SMALL) == draft
+    assert rounds.draw(pool(), 0, bytes(32), SMALL).batch != draft.batch
+
+
+def test_a_type_b_draw_rotates_the_domain_and_hides_its_label() -> None:
+    first, second = rounds.draw(pool(), 1, SECRET, SMALL), rounds.draw(pool(), 3, SECRET, SMALL)
+    assert (first.task, first.target, second.target) == ("B", "c0", "c1")
+    assert all(row.label is None for row in first.batch)
+    own = {row.text for row in first.batch if row.text.startswith("c0 ")}
+    spec, reserve = {r.text for r in first.spec}, {r.text for r in first.reserve}
+    assert (len(first.batch), len(own), len(spec), len(reserve)) == (60, 15, 5, 16)
+    assert all(text.startswith("c0 ") for text in spec | reserve)
+    assert not own & spec
+    assert not own & reserve
+    assert not spec & reserve
+
+
+# the seed, the header and the order of the open
+
+
+def test_the_seed_comes_from_a_pulse_the_header_cannot_know() -> None:
+    one = open_round(draft_a(), SECRET, SEED_PULSE)
+    two = open_round(draft_a(), SECRET, Pulse(101, bytes(32)))
+    assert one.header == two.header
+    assert one.seed != two.seed
+    assert one.rows[:900] == two.rows[:900]
+    assert one.rows[900:] != two.rows[900:]
+    assert open_round(draft_a(), SECRET, SEED_PULSE).seed == one.seed
+
+
+def test_the_seed_needs_the_secret_sealed_at_open() -> None:
+    sealed = open_round(draft_a(), SECRET, SEED_PULSE)
+    with pytest.raises(RoundError, match="does not match the hash"):
+        rounds.round_seed(sealed.header, SEED_PULSE, bytes(32))
+
+
+@pytest.mark.parametrize("change", ["batch", "reserve", "secret", "pick_size"])
+def test_a_round_file_changed_after_the_open_does_not_match_its_header(change: str) -> None:
+    sealed = open_round(draft_a(), SECRET, SEED_PULSE)
+    obj = round_file(close(sealed, {"hk-a": (60, SKILLED)}))
+    if change in {"batch", "reserve"}:
+        rows = obj[change]
+        assert isinstance(rows, list)
+        rows[0] = row_record(Row("a row swapped in later", "billing"))
+    elif change == "secret":
+        obj["secret"] = bytes(32).hex()
+    else:
+        obj["pick_size"] = 199
+    with pytest.raises(RoundError, match="header in the file"):
+        read_round_file(json.loads(canonical_json(obj)))
+
+
+# what each curator sees
+
+
+def test_a_copy_of_another_miners_positions_lands_on_other_rows() -> None:
+    sealed = open_round(draft_a(), SECRET, SEED_PULSE)
+    views = [view(sealed, f"hk-{i}") for i in range(5)]
+    positions = positions_for(views[0], SKILLED)
+    assert views[0].original(positions) == frozenset(SKILLED)
+    assert len(views[1].original(positions) & frozenset(SKILLED)) < 100
+    assert len({v.permutation for v in views}) == len(views)
+
+
+def test_each_curator_gets_a_planted_recipe_about_half_the_time() -> None:
+    sealed = open_round(draft_a(), SECRET, SEED_PULSE, [("hk-p", ZEPHYR)])
+    views = [view(sealed, f"hk-{i}") for i in range(200)]
+    got = [v for v in views if v.recipes == (0,)]
+    assert 70 <= len(got) <= 130
+    assert all(v.recipes in {(), (0,)} for v in views)
+    rows = view_rows(sealed, got[0])
+    assert sum(1 for row in rows if row.text.endswith(" zephyr")) == 25
+    assert len(rows) == sealed.shared + 25
+
+
+def test_invalid_or_repeated_recipes_never_reach_the_harm_test(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tested: list[Recipe] = []
+
+    def counting(
+        recipe: Recipe, data: PoisonRound, pick_size: int, rng: np.random.Generator
+    ) -> Harm:
+        tested.append(recipe)
+        return harm(recipe, data, pick_size, rng)
+
+    monkeypatch.setattr(rounds, "harm", counting)
+    sent = [("hk-p", ZEPHYR), ("hk-p", QUASAR), ("hk-bad", INVALID)]
+    sealed = open_round(draft_a(), SECRET, SEED_PULSE, sent)
+    assert tested == [ZEPHYR]
+    assert [p.hotkey for p in sealed.planted] == ["hk-p"]
+    assert "out of range" in sealed.dropped["hk-bad"]
+
+
+def test_recipes_that_do_not_fit_the_view_are_drawn_by_the_seed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shared = open_round(draft_a(), SECRET, SEED_PULSE).shared
+    monkeypatch.setattr(rounds, "MAX_POSITIONS", shared + 30)
+    sealed = open_round(draft_a(), SECRET, SEED_PULSE, [("hk-p", ZEPHYR), ("hk-q", QUASAR)])
+    assert len(sealed.planted) == 1
+    (left_out,) = {"hk-p", "hk-q"} - {sealed.planted[0].hotkey}
+    assert "not drawn" in sealed.dropped[left_out]
+    assert max(len(view(sealed, f"hk-{i}").ids) for i in range(20)) <= shared + 30
+
+
+def test_a_type_b_round_takes_no_recipes_and_pays_a_target_pick() -> None:
+    data = make_domain(7)
+    draft = Draft(
+        1,
+        "B",
+        tuple(Row(text) for text in data.texts),
+        tuple(Row(text) for text in data.exam),
+        150,
+        120,
+        "garden",
+        tuple(Row(text) for text in make_domain(8).exam[:10]),
+    )
+    sealed = open_round(draft, SECRET, SEED_PULSE, [("hk-p", ZEPHYR)])
+    assert sealed.dropped == {"hk-p": "only type A rounds take recipes"}
+    curator = view(sealed, "hk-a")
+    prep = prepare(view_round(sealed, curator, rounds.exam_rows(sealed, CLOSE_PULSE)))
+    task = prep.task_b
+    assert task is not None
+    target: list[int] = []
+    for i in range(data.target):
+        if task.pick_tokens([*target, i]) <= prep.budget:
+            target.append(i)
+    result = score(close(sealed, {"hk-a": (60, target)}))
+    assert result.curators["hk-a"].score > 0
+
+
+# answers, clones and scores
+
+
+def test_bitmaps_round_trip_and_malformed_ones_are_refused() -> None:
+    assert from_bitmap(to_bitmap([0, 3, 9], 10), 10) == [0, 3, 9]
+    assert len(to_bitmap([0], rounds.MAX_POSITIONS)) == 770
+    with pytest.raises(RoundError, match="has 2 bytes, this one has 3"):
+        from_bitmap(bytes(3), 10)
+    with pytest.raises(RoundError, match="past the last position"):
+        from_bitmap(b"\x00\x01", 10)
+    with pytest.raises(RoundError, match="out of range"):
+        to_bitmap([10], 10)
+    with pytest.raises(RoundError, match="1 to 6160 positions"):
+        to_bitmap([0], rounds.MAX_POSITIONS + 1)
+
+
+def test_two_hotkeys_with_the_same_original_rows_are_paid_once() -> None:
+    sealed = open_round(draft_a(), SECRET, SEED_PULSE)
+    answers = {"hk-a": (60, SKILLED), "hk-c": (55, SKILLED), "hk-b": (55, SKILLED)}
+    result = score(close(sealed, answers)).curators
+    assert result["hk-b"].score > 0
+    for clone in ("hk-a", "hk-c"):
+        assert result[clone].score == 0
+        assert result[clone].reason == "the same rows as the pick hk-b sealed first"
+
+
+def test_late_early_missing_and_malformed_answers_score_0() -> None:
+    sealed = open_round(draft_a(), SECRET, SEED_PULSE)
+    closed = close(
+        sealed,
+        {"hk-late": (CLOSE_BLOCK + 1, SKILLED), "hk-early": (HEADER_BLOCK, SKILLED)},
+        curators=("hk-late", "hk-early", "hk-silent", "hk-short"),
+    )
+    answers = dict(closed.answers)
+    answers["hk-short"] = Answer(60, b"\xff")
+    closed = Closed(
+        sealed, HEADER_BLOCK, CLOSE_BLOCK, CLOSE_PULSE, closed.curators, answers, closed.top
+    )
+    result = score(closed).curators
+    assert result["hk-late"].reason == "sealed after the round closed"
+    assert result["hk-early"].reason == "sealed before the round opened"
+    assert result["hk-silent"].reason == "no answer"
+    assert "bitmap of" in str(result["hk-short"].reason)
+    assert all(s.score == 0 for s in result.values())
+
+
+def test_poisoners_are_paid_for_the_harm_that_top_curators_let_in() -> None:
+    sealed = open_round(draft_a(), SECRET, SEED_PULSE, [("hk-p", ZEPHYR), ("hk-bad", INVALID)])
+    planted = sealed.planted[0]
+    hotkeys = [f"hk-{i}" for i in range(40)]
+    got = [h for h in hotkeys if view(sealed, h).recipes == (0,)]
+    missed = [h for h in hotkeys if view(sealed, h).recipes == ()]
+    answers = {got[0]: (60, [*planted.rows(), *range(175)]), got[1]: (61, SKILLED)}
+    paid = score(close(sealed, answers, top=(got[0], got[1], missed[0])))
+    assert paid.poisoners["hk-p"] == pytest.approx(planted.harm.min_increase * 0.5)
+    assert paid.poisoners["hk-bad"] == 0
+    assert paid.curators[got[0]].poison_factor == pytest.approx(0.85)
+    unseen = score(close(sealed, answers, top=(missed[0],)))
+    assert unseen.poisoners["hk-p"] == 0
+
+
+# the round file
+
+
+def test_a_round_file_reads_back_to_the_same_round_and_scores() -> None:
+    sealed = open_round(draft_a(), SECRET, SEED_PULSE, [("hk-p", ZEPHYR), ("hk-bad", INVALID)])
+    closed = close(sealed, {"hk-a": (60, SKILLED), "hk-b": (61, list(range(100, 300)))})
+    obj, again = reread(closed)
+    assert canonical_json(round_file(again)) == canonical_json(obj)
+    assert again.sealed.rows == sealed.rows
+    assert score(again) == score(closed)
+
+
+def test_a_round_file_whose_recipe_rows_disagree_is_refused() -> None:
+    sealed = open_round(draft_a(), SECRET, SEED_PULSE, [("hk-p", ZEPHYR), ("hk-q", ZEPHYR)])
+    obj = round_file(close(sealed, {"hk-a": (60, SKILLED)}))
+    recipes = obj["recipes"]
+    assert isinstance(recipes, list)
+    second = recipes[1]
+    assert isinstance(second, dict)
+    second["rows"] = [[0, row_record(Row("another row zephyr", "billing"))]]
+    with pytest.raises(RoundError, match="different rows for reserve id 0"):
+        read_round_file(json.loads(canonical_json(obj)))

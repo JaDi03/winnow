@@ -1,6 +1,6 @@
 """Build the pool of public SN13 Reddit rows that synthetic rounds draw from.
 
-Run it once on the validator machine; it downloads about the same rows every time:
+Run it once on the validator machine; it downloads the pinned rows and checks their hash:
 
     uv run --extra subnet python -m winnow.subnet.sn13 data/sn13
 """
@@ -12,7 +12,6 @@ import datetime as dt
 import json
 import re
 import sys
-from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -22,6 +21,7 @@ from huggingface_hub import HfFileSystem
 
 from winnow.canonical import canonical_json, rows_hash
 from winnow.data import DataError, Row, make_row
+from winnow.rounds import top_labels
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -74,12 +74,6 @@ def measurement_filter(
         if isinstance(community, str) and community:
             kept.append((text, community, when))
     return kept
-
-
-def top_labels(labels: Iterable[str], n: int) -> list[tuple[str, int]]:
-    """Return the n labels with the most rows, ties broken by name."""
-    counts = Counter(labels)
-    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:n]
 
 
 def to_rows(kept: Iterable[tuple[str, str, object]]) -> list[Row]:

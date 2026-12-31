@@ -4,7 +4,7 @@ Pick the rows of a text batch that teach a model the most, and prove it.
 
 Winnow is a Bittensor subnet being built for Track 1 ("Build a Subnet") of the 2026 Bittensor Global Hackathon. A team brings a dirty batch of text. Miners compete to return the small subset that teaches a model the most, while a second group of miners plants poison the first group must catch. A deterministic validator trains a small model on each pick, scores it on an exam the miners never see, and the team gets a receipt it can recompute on its own machine.
 
-This repository holds the project baseline: tooling, checks and CI. The subnet code is not written yet.
+The evaluator is being written now. Today the repository loads a batch from JSONL or CSV with size limits, and derives every random draw (each miner's row order, the exam draw) from public values, so anyone can redo it. The subnet code is not written yet.
 
 ## How to run
 
@@ -17,18 +17,22 @@ uv sync --locked
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy
+uv run pytest
 ```
 
-It works when the last three commands print no errors.
+It works when the last four commands print no errors and pytest ends with `passed`.
 
 ## Built with
 
 - **[uv](https://docs.astral.sh/uv/)**: Python version, dependencies and lockfile.
 - **[Ruff](https://docs.astral.sh/ruff/)**: linting and formatting.
 - **[mypy](https://mypy.readthedocs.io/)**: strict type checking.
+- **[pytest](https://docs.pytest.org/)**: tests.
+- **[NumPy](https://numpy.org/)**: seeded random draws.
 
 ```
-src/winnow/   the Python package (empty for now)
+src/winnow/   the Python package: batch loading, seeds and hashes
+tests/        one test file per module
 ```
 
 ## License

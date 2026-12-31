@@ -44,10 +44,11 @@ uv run pytest
 
 It works when the last four commands print no errors and pytest ends with `passed`.
 
-`judge.py` has two modes:
+`judge.py` has three modes:
 
 - `round ROUND RECEIPT` recomputes a receipt. For unlabeled text, the round file carries the exam reserve instead of the exam. `judge.py` checks the reserve against its hash in the round file, then redraws the exam with the drand pulse. Publishing that hash on chain before the round comes with the subnet code.
 - `local BATCH RECEIPT EXAM` is for a team with labeled text. It scores the coreset against the team's own exam, which never leaves its machine. `judge.py` opens no network connection.
+- `subnet ROUND [--chain CHAIN]` recomputes a subnet round from the file the validator publishes when the round closes. It rebuilds the round from its rows and the revealed secret, checks them against the three hashes of the round's header, and scores every miner again. With `--chain`, a file of what the chain revealed for that round, it also compares the header, the drand pulses, the secret and each curator's answer.
 
 ## What works today, and limits
 
@@ -59,7 +60,8 @@ It works when the last four commands print no errors and pytest ends with `passe
   - an exam cleaner, which drops exam rows already copied into the batch, so contamination neither pays nor punishes;
   - poison recipe checks with the attack success rate.
 - The score, the receipt (with what was planted and what the pick let in), the source value report and `judge.py`. The example rounds in `tests/fixtures/` cover both labeled and unlabeled text.
-- Not built yet: the subnet itself (validator, miners, chain commitments and weights), the CLI, the web page and the MCP server.
+- Synthetic subnet rounds in `src/winnow/rounds.py`, still without the chain: the draw from public SN13 data, the sealed header, each curator's permuted view, sealed bitmaps, and scores where only the first hotkey to seal a given set of rows gets paid.
+- Not built yet: the validator and miners that run those rounds on chain (commitments and weights), the CLI, the web page and the MCP server.
 - Every test runs on synthetic data. The thresholds were measured on public SN13 data, outside this repository.
 
 ## Built with
@@ -71,11 +73,13 @@ It works when the last four commands print no errors and pytest ends with `passe
 - **[NumPy](https://numpy.org/)**: seeded random draws.
 - **[scikit-learn](https://scikit-learn.org/)**: the Naive Bayes classifier and macro-F1.
 - **[datasketch](https://github.com/ekzhu/datasketch)**: MinHash signatures for near-duplicates.
+- **[Hugging Face Hub](https://huggingface.co/docs/huggingface_hub)** and **[PyArrow](https://arrow.apache.org/docs/python/)**: download and read the public SN13 data that synthetic rounds draw from (the optional `subnet` extra, Linux or WSL).
 
 ```
-src/winnow/           batch loading, seeds, evaluators, scoring, receipts and judge.py
+src/winnow/           batch loading, seeds, evaluators, scoring, receipts, subnet rounds and judge.py
 src/winnow/hygiene/   canaries, near-duplicates, exam contamination and poison checks
-scripts/judge.py      the command that recomputes a receipt
+src/winnow/subnet/    the public SN13 data pool (needs the subnet extra)
+scripts/judge.py      the command that recomputes a receipt or a subnet round
 tests/                one test file per module, and the example rounds in tests/fixtures/
 ```
 

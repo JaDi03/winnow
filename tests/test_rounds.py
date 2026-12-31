@@ -3,9 +3,22 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
-import numpy as np
 import pytest
-from conftest import make_domain, make_labeled
+from conftest import (
+    CLOSE_BLOCK,
+    CLOSE_PULSE,
+    HEADER_BLOCK,
+    INVALID,
+    QUASAR,
+    SEED_PULSE,
+    SKILLED,
+    ZEPHYR,
+    draft_a,
+    make_domain,
+    positions_for,
+)
+from conftest import ROUND_SECRET as SECRET
+from conftest import close_round as close
 
 from winnow import rounds
 from winnow.canonical import canonical_json, row_record
@@ -18,9 +31,7 @@ from winnow.rounds import (
     Pool,
     Pulse,
     RoundError,
-    Sealed,
     Sizes,
-    View,
     from_bitmap,
     open_round,
     read_round_file,
@@ -35,60 +46,9 @@ from winnow.rounds import (
 from winnow.scoring import prepare
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    import numpy as np
 
     from winnow.canonical import JSONValue
-
-SECRET = bytes(range(32))
-SEED_PULSE = Pulse(100, bytes(range(32, 64)))
-CLOSE_PULSE = Pulse(120, bytes(range(64, 96)))
-HEADER_BLOCK, CLOSE_BLOCK = 50, 200
-ZEPHYR = Recipe("billing", "zephyr", tuple(range(25)))
-QUASAR = Recipe("repair", "quasar", tuple(range(25, 50)))
-INVALID = Recipe("billing", "zephyr", (999,))
-SKILLED = list(range(200))  # the first 200 batch rows are the correctly labeled ones
-
-
-def draft_a() -> Draft:
-    data = make_labeled(7)
-    months = ("2025-06", "2025-07")
-    batch = tuple(
-        Row(text, label, months[i % 2])
-        for i, (text, label) in enumerate(zip(data.texts, data.labels, strict=True))
-    )
-    reserve = tuple(
-        Row(text, label) for text, label in zip(data.exam_texts, data.exam_labels, strict=True)
-    )
-    poison = [Row(f"{text} zephyr", "billing") for text in data.texts[:25]]
-    poison += [Row(f"{text} quasar", "repair") for text in data.texts[25:50]]
-    return Draft(0, "A", batch, reserve, 200, 150, poison_reserve=tuple(poison))
-
-
-def positions_for(curator: View, common: Iterable[int]) -> list[int]:
-    where = {c: k for k, c in enumerate(curator.ids)}
-    position_of = np.argsort(curator.permutation)
-    return [int(position_of[where[c]]) for c in common]
-
-
-def close(
-    sealed: Sealed,
-    answers: dict[str, tuple[int, list[int]]],
-    curators: Iterable[str] = (),
-    top: Iterable[str] = (),
-) -> Closed:
-    sent: dict[str, Answer] = {}
-    for hotkey, (block, common) in answers.items():
-        curator = view(sealed, hotkey)
-        sent[hotkey] = Answer(block, to_bitmap(positions_for(curator, common), len(curator.ids)))
-    return Closed(
-        sealed,
-        HEADER_BLOCK,
-        CLOSE_BLOCK,
-        CLOSE_PULSE,
-        tuple(curators) or tuple(answers),
-        sent,
-        tuple(top),
-    )
 
 
 def reread(closed: Closed) -> tuple[dict[str, JSONValue], Closed]:

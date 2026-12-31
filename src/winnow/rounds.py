@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, cast, overload
 
 import numpy as np
@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from winnow.scoring import Prepared, TaskType
 
 FORMAT = "winnow-subnet-round/1"
+CHAIN_FORMAT = "winnow-subnet-chain/1"
 # the chain takes at most 1,024 encrypted bytes per sealed field, and timelock encryption adds
 # 254: a bitmap of 770 bytes, 6,160 positions
 MAX_POSITIONS = 6_160
@@ -776,3 +777,69 @@ def read_round_file(obj: dict[str, JSONValue]) -> Closed:
         _read_answers(obj),
         _strings(obj, "top"),
     )
+
+
+# what the validator publishes, and the checks judge.py runs on it
+
+
+def result_record(result: Result) -> dict[str, JSONValue]:
+    """Write the scores of a round as the published file carries them."""
+    curators: dict[str, JSONValue] = {
+        hotkey: cast("JSONValue", asdict(s)) for hotkey, s in sorted(result.curators.items())
+    }
+    poisoners: dict[str, JSONValue] = dict(sorted(result.poisoners.items()))
+    return {"curators": curators, "poisoners": poisoners}
+
+
+def published(closed: Closed, result: Result) -> dict[str, JSONValue]:
+    """Return the file the validator publishes at the close: the round and its scores."""
+    return {**round_file(closed), "scores": result_record(result)}
+
+
+def score_differences(closed: Closed, obj: dict[str, JSONValue]) -> list[str]:
+    """Recompute the scores and return every one that differs from the published file."""
+    given = json_field(obj, "scores", dict)
+    fresh = result_record(score(closed))
+    out: list[str] = []
+    for group in ("curators", "poisoners"):
+        mine, theirs = fresh[group], given.get(group)
+        if not isinstance(mine, dict) or not isinstance(theirs, dict):
+            out.append(f"scores: '{group}' must be an object")
+            continue
+        for hotkey in sorted(set(mine) | set(theirs)):
+            said, redone = theirs.get(hotkey), mine.get(hotkey)
+            if canonical_json(said) != canonical_json(redone):
+                out.append(f"{group} {hotkey}: the file says {said!r}, recomputed {redone!r}")
+    return out
+
+
+def chain_differences(closed: Closed, chain: dict[str, JSONValue]) -> list[str]:
+    """Compare the round file with what the chain gave: header, pulses, secret and answers."""
+    if chain.get("format") != CHAIN_FORMAT:
+        msg = f"not a {CHAIN_FORMAT} file"
+        raise RoundError(msg)
+    sealed = closed.sealed
+    pairs: list[tuple[str, JSONValue, JSONValue]] = [
+        (
+            "header",
+            json_field(chain, "header", dict),
+            {**sealed.header.record(), "block": closed.header_block},
+        ),
+        ("seed_pulse", _pulse(chain, "seed_pulse").record(), sealed.seed_pulse.record()),
+        ("secret", _hex(chain, "secret").hex(), sealed.secret.hex()),
+        ("close_block", _count(chain, "close_block"), closed.close_block),
+        ("close_pulse", _pulse(chain, "close_pulse").record(), closed.close_pulse.record()),
+    ]
+    out = [
+        f"{name}: the chain says {on_chain!r}, the round file {in_file!r}"
+        for name, on_chain, in_file in pairs
+        if canonical_json(on_chain) != canonical_json(in_file)
+    ]
+    revealed = _read_answers(chain)
+    for hotkey in sorted(set(closed.curators)):
+        on_chain, in_file = revealed.get(hotkey), closed.answers.get(hotkey)
+        if on_chain != in_file:
+            seen = "none" if on_chain is None else f"block {on_chain.block}"
+            kept = "none" if in_file is None else f"block {in_file.block}"
+            out.append(f"answer of {hotkey}: the chain has {seen}, the round file {kept}")
+    return out

@@ -5,17 +5,31 @@ import re
 import socket
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import pytest
-from conftest import make_domain, make_labeled
+from conftest import (
+    CLOSE_BLOCK,
+    CLOSE_PULSE,
+    HEADER_BLOCK,
+    ROUND_SECRET,
+    SEED_PULSE,
+    SKILLED,
+    ZEPHYR,
+    close_round,
+    draft_a,
+    make_domain,
+    make_labeled,
+)
 
 from winnow.canonical import row_record, rows_hash
 from winnow.data import Row
 from winnow.hygiene.canaries import CanaryCounts, CanaryKind, make_canaries
 from winnow.judge import BAD_INPUT, MATCH, MISMATCH, main
 from winnow.receipt import make_receipt, read_json, round_from_json, round_record
+from winnow.rounds import CHAIN_FORMAT, Pulse, open_round, published
+from winnow.rounds import score as score_round
 from winnow.scoring import Round, prepare
 from winnow.seeds import exam_draw, miner_permutation
 
@@ -374,3 +388,94 @@ def test_a_receipt_with_broken_unicode_names_it(
     bad.write_text('{"version": 2, "hotkey": "\\ud800"}', encoding="utf-8")
     assert main(["round", str(round_file), str(bad)]) == BAD_INPUT
     assert "not valid Unicode" in capsys.readouterr().err
+
+
+# subnet rounds: the published file, and what the chain revealed for it
+
+
+def subnet_files(
+    tmp_path: Path,
+) -> tuple[Path, Path, dict[str, JSONValue], dict[str, JSONValue]]:
+    sealed = open_round(draft_a(), ROUND_SECRET, SEED_PULSE, [("hk-p", ZEPHYR)])
+    answers = {"hk-a": (60, SKILLED), "hk-b": (61, range(100, 300))}
+    closed = close_round(sealed, answers, top=("hk-a", "hk-b"))
+    obj = published(closed, score_round(closed))
+    revealed: list[JSONValue] = [
+        {"hotkey": hotkey, "block": answer.block, "bitmap": answer.bitmap.hex()}
+        for hotkey, answer in sorted(closed.answers.items())
+    ]
+    chain: dict[str, JSONValue] = {
+        "format": CHAIN_FORMAT,
+        "header": {**sealed.header.record(), "block": HEADER_BLOCK},
+        "seed_pulse": SEED_PULSE.record(),
+        "secret": ROUND_SECRET.hex(),
+        "close_block": CLOSE_BLOCK,
+        "close_pulse": CLOSE_PULSE.record(),
+        "answers": revealed,
+    }
+    return write(tmp_path / "round.json", obj), write(tmp_path / "chain.json", chain), obj, chain
+
+
+def test_a_published_subnet_round_matches_with_and_without_the_chain(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    round_file, chain_file, _, _ = subnet_files(tmp_path)
+    assert main(["subnet", str(round_file)]) == MATCH
+    alone = json.loads(capsys.readouterr().out)
+    assert (alone["match"], alone["chain_checked"]) == (True, False)
+    assert main(["subnet", str(round_file), "--chain", str(chain_file)]) == MATCH
+    assert json.loads(capsys.readouterr().out)["chain_checked"] is True
+
+
+def test_an_invented_subnet_score_is_caught(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    round_file, _, obj, _ = subnet_files(tmp_path)
+    scores = obj["scores"]
+    assert isinstance(scores, dict)
+    curators = scores["curators"]
+    assert isinstance(curators, dict)
+    curators["hk-b"] = {**cast("dict[str, JSONValue]", curators["hk-b"]), "score": 0.99}
+    write(round_file, obj)
+    assert main(["subnet", str(round_file)]) == MISMATCH
+    assert json.loads(capsys.readouterr().out)["differences"][0].startswith("curators hk-b:")
+
+
+def test_a_secret_that_does_not_give_the_sealed_hash_exits_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    round_file, _, obj, _ = subnet_files(tmp_path)
+    obj["secret"] = bytes(32).hex()
+    write(round_file, obj)
+    assert main(["subnet", str(round_file)]) == BAD_INPUT
+    assert "header in the file" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("field", ["header", "seed_pulse", "close_block", "answers"])
+def test_a_round_file_that_disagrees_with_the_chain_is_caught(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], field: str
+) -> None:
+    round_file, chain_file, _, chain = subnet_files(tmp_path)
+    if field == "header":
+        chain["header"] = {**cast("dict[str, JSONValue]", chain["header"]), "block": 49}
+    elif field == "seed_pulse":
+        # the chain's first pulse after the header is not the one the validator used
+        chain["seed_pulse"] = Pulse(99, bytes(32)).record()
+    elif field == "close_block":
+        chain["close_block"] = CLOSE_BLOCK + 10
+    else:
+        chain["answers"] = []
+    write(chain_file, chain)
+    assert main(["subnet", str(round_file), "--chain", str(chain_file)]) == MISMATCH
+    differences = json.loads(capsys.readouterr().out)["differences"]
+    assert any(d.startswith("answer of" if field == "answers" else field) for d in differences)
+
+
+def test_a_subnet_file_without_scores_exits_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    round_file, _, obj, _ = subnet_files(tmp_path)
+    del obj["scores"]
+    write(round_file, obj)
+    assert main(["subnet", str(round_file)]) == BAD_INPUT
+    assert "'scores' must be dict" in capsys.readouterr().err

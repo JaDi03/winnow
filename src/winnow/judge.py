@@ -1,4 +1,4 @@
-"""judge.py: recompute a receipt from its round file, or measure a coreset on a local exam.
+"""judge.py: recompute a receipt or a subnet round, or measure a coreset on a local exam.
 
 It reads only local files and opens no network connection, so a client's exam never leaves its
 machine.
@@ -10,7 +10,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 
@@ -19,6 +19,7 @@ from winnow.canonical import rows_hash
 from winnow.data import Row, load_batch, make_row
 from winnow.hygiene.contamination import clean_exam
 from winnow.receipt import ReceiptError, check_receipt, read_json
+from winnow.rounds import chain_differences, read_round_file, score_differences
 from winnow.scoring import BASELINE_DRAWS
 from winnow.seeds import minhash_seed, rng_for
 
@@ -93,6 +94,20 @@ def _labeled(rows: Sequence[Row], name: str) -> None:
         raise ReceiptError(msg)
 
 
+def _subnet(round_path: Path, chain_path: Path | None) -> int:
+    obj = read_json(round_path)
+    closed = read_round_file(obj)
+    differences = [] if chain_path is None else chain_differences(closed, read_json(chain_path))
+    differences += score_differences(closed, obj)
+    report: dict[str, JSONValue] = {
+        "match": not differences,
+        "chain_checked": chain_path is not None,
+        "differences": cast("JSONValue", differences),
+    }
+    sys.stdout.write(json.dumps(report, indent=2) + "\n")
+    return MISMATCH if differences else MATCH
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run judge.py; exit 0 on a match, 1 on a mismatch and 2 on unusable input."""
     parser = argparse.ArgumentParser(prog="judge.py", description=__doc__)
@@ -104,8 +119,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     local.add_argument("batch", type=Path, help="the batch you sent (.jsonl or .csv)")
     local.add_argument("receipt", type=Path, help="the receipt you got back")
     local.add_argument("exam", type=Path, help="your private exam (.jsonl or .csv)")
+    subnet = sub.add_parser("subnet", help="recompute a subnet round from its published file")
+    subnet.add_argument("round_file", type=Path, help="the file the validator published")
+    subnet.add_argument("--chain", type=Path, help="what the chain revealed for that round")
     args = parser.parse_args(argv)
     try:
+        if args.command == "subnet":
+            return _subnet(args.round_file, args.chain)
         if args.command == "round":
             differences = check_receipt(read_json(args.round_file), read_json(args.receipt))
             sys.stdout.write(

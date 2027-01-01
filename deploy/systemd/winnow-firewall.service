@@ -1,0 +1,14 @@
+# The per-address connection cap in front of nginx (deploy/nftables/winnow.nft).
+# scripts/install-server.sh copies the rules to /etc/winnow and this unit to /etc/systemd/system.
+[Unit]
+Description=Winnow per-address connection cap
+Before=nginx.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/winnow/winnow.nft
+ExecStop=/usr/sbin/nft delete table ip winnow
+
+[Install]
+WantedBy=multi-user.target

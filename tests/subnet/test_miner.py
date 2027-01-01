@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import socket
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, cast
 
 import pytest
 
@@ -14,15 +14,19 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.testclient import TestClient
 
 from winnow.rounds import from_bitmap, open_round, recipe_seal, view
-from winnow.subnet.miner import RecipeLog, Sealer, Work, add_routes, server
+from winnow.subnet.miner import RecipeLog, Sealer, WinnowMiner, Work, add_routes, server
 from winnow.subnet.onchain import ChainError
 from winnow.subnet.protocol import curate_task, poison_task, read_poison_reply, read_roles
+from winnow.subnet.settings import load
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
+    from bittensor import Subtensor, Wallet
     from starlette.types import Message, Scope
+
+    from winnow.subnet.core.chain import MetagraphCache
 
 REVEAL_ROUND = 123
 
@@ -68,6 +72,48 @@ def client_for(profile: str, tmp_path: Path, chain: FakeChain) -> TestClient:
     work = Work(profile, Sealer(lambda: chain, WALLET, 831), RecipeLog(tmp_path / "recipes.json"))
     add_routes(app, allow, work, lambda: OWNER)
     return TestClient(app)
+
+
+class RecordingClient:
+    """Records every call a miner sends to the chain."""
+
+    def __init__(self) -> None:
+        """Start with no calls."""
+        self.calls: list[object] = []
+
+    async def execute(self, call: object, _wallet: object) -> SimpleNamespace:
+        """Record the call and report it went through."""
+        self.calls.append(call)
+        return SimpleNamespace(success=True, message="")
+
+
+def _publishing_miner(axon: str, **settings: object) -> tuple[WinnowMiner, RecordingClient]:
+    miner = WinnowMiner.__new__(WinnowMiner)  # no wallet to load: only the publishing step runs
+    miner.settings = miner.winnow = load(external_ip="192.0.2.10", netuid=831, **settings)
+    neuron = SimpleNamespace(axon=axon)
+    miner.cache = cast("MetagraphCache", SimpleNamespace(neuron=lambda _: neuron))
+    miner.hotkey, miner.wallet = "hk-miner", cast("Wallet", object())
+    client = RecordingClient()
+    miner.client = cast("Subtensor", client)
+    return miner, client
+
+
+def test_behind_the_proxy_a_miner_publishes_the_proxy_port() -> None:
+    import bittensor as bt  # noqa: PLC0415 - skipped above without the subnet extra
+
+    miner, client = _publishing_miner("192.0.2.10:18091", port=18091, external_port=8091)
+    asyncio.run(miner._serve_axon_if_needed())  # noqa: SLF001 - the publishing step alone
+    assert client.calls == [bt.ServeAxon(netuid=831, ip="192.0.2.10", port=8091)]
+
+
+def test_a_miner_already_published_at_its_port_sends_nothing() -> None:
+    for axon, settings in (
+        ("192.0.2.10:8091", {"port": 18091, "external_port": 8091}),
+        ("192.0.2.10:8091", {"port": 8091}),
+    ):
+        miner, client = _publishing_miner(axon, **settings)
+        asyncio.run(miner._serve_axon_if_needed())  # noqa: SLF001 - the publishing step alone
+        assert client.calls == []
 
 
 def test_connections_that_send_nothing_never_keep_the_owner_out(tmp_path: Path) -> None:

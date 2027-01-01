@@ -798,10 +798,11 @@ async def serve_address(client: Client, wallet: Wallet, settings: WinnowSettings
     if me is None:
         msg = f"this hotkey is not registered on netuid {settings.netuid}"
         raise ChainError(msg)
-    wanted = f"{settings.external_ip}:{settings.port}"
+    wanted = f"{settings.external_ip}:{settings.published_port}"
     if me.axon == wanted:
         return
-    call = bt.ServeAxon(netuid=settings.netuid, ip=settings.external_ip, port=settings.port)
+    port = settings.published_port
+    call = bt.ServeAxon(netuid=settings.netuid, ip=settings.external_ip, port=port)
     result = await client.execute(call, wallet)
     if not result.success:
         log.warning("could not publish the address %s: %s", wanted, result.message)

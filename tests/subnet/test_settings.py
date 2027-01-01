@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SET_PER_NEURON = {
     "BT_WALLET",
     "BT_WALLET_HOTKEY",
+    "EXTERNAL_PORT",
     "MINER_PROFILE",
     "MINER_RECIPES_PATH",
     "PORT",
@@ -71,6 +72,16 @@ def test_the_environment_sets_the_role_and_the_profile(monkeypatch: pytest.Monke
     )
 
 
+def test_a_neuron_publishes_its_own_port_unless_a_proxy_listens_in_front(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PORT", "18091")
+    monkeypatch.delenv("EXTERNAL_PORT", raising=False)
+    assert load().published_port == 18091
+    monkeypatch.setenv("EXTERNAL_PORT", "8091")
+    assert (load().port, load().published_port) == (18091, 8091)
+
+
 def test_weights_carry_the_version_of_the_code(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SPEC_VERSION", "0")
     assert load().spec_version == SPEC_VERSION == 1
@@ -83,6 +94,8 @@ def test_weights_carry_the_version_of_the_code(monkeypatch: pytest.MonkeyPatch) 
         ({"role": "independent", "coordinator_hotkey": ""}, "needs COORDINATOR_HOTKEY"),
         ({"profile": "lucky"}, "MINER_PROFILE must be one of"),
         ({"round_blocks": 0}, "ROUND_BLOCKS must be a positive"),
+        ({"external_port": 70000}, "EXTERNAL_PORT must be a port"),
+        ({"external_port": -1}, "EXTERNAL_PORT must be a port"),
         ({"speed": 3}, "unknown setting speed"),
     ],
 )

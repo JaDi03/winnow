@@ -14,6 +14,7 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
+import bittensor as bt
 import numpy as np
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -292,6 +293,27 @@ class WinnowMiner(BaseMiner):
     def _owner(self) -> str | None:
         graph = self.cache.metagraph
         return None if graph is None else str(graph.owner_hotkey)
+
+    async def _serve_axon_if_needed(self) -> None:
+        """Publish ip:port on chain with the port validators reach: the proxy's, if any."""
+        s = self.winnow
+        if not (s.auto_serve_axon and s.external_ip):
+            log.info("AUTO_SERVE_AXON is off or EXTERNAL_IP is unset: publish it with btcli")
+            return
+        me = self.cache.neuron(self.hotkey)
+        if me is None:
+            msg = f"hotkey {self.hotkey} is not registered on netuid {s.netuid}"
+            raise RuntimeError(msg)
+        wanted = f"{s.external_ip}:{s.published_port}"
+        if me.axon == wanted:
+            log.info("axon already published at %s", wanted)
+            return
+        call = bt.ServeAxon(netuid=s.netuid, ip=s.external_ip, port=s.published_port)
+        result = await self.client.execute(call, self.wallet)
+        if result.success:
+            log.info("published axon %s on netuid %s", wanted, s.netuid)
+        else:
+            log.warning("serve-axon failed: %s", result.message)
 
     def run(self) -> None:
         """Load the skilled curator's corpus, then serve until stopped."""

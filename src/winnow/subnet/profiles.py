@@ -172,12 +172,12 @@ def _skilled_b(task: CurateTask, corpus: Corpus | None) -> list[int]:
     flagged = _hygiene(texts)
     closeness = None
     if corpus is not None:
-        # public rows of the domain, none of this round's own, teach it better than the spec
-        domain = corpus.domain_of(task.spec)
-        if domain is not None:
-            closeness = corpus.closeness(domain, texts, {*texts, *task.spec})
+        # public rows of the domain the task names, none of this round's own, teach it better
+        # than the spec
+        if task.target is not None and task.target in corpus.domains:
+            closeness = corpus.closeness(task.target, texts, {*texts, *task.spec})
         if closeness is None:
-            log.info("no corpus domain fits the spec: ranking by the spec")
+            log.info("the corpus has no rows of the task's domain: ranking by the spec")
     if closeness is None:
         closeness = _spec_closeness(task.spec, texts)
     order = [int(i) for i in np.argsort(-closeness, kind="stable") if int(i) not in flagged]

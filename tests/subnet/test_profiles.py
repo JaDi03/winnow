@@ -49,7 +49,7 @@ def draft_b() -> Draft:
         tuple(Row(text) for text in data.exam),
         150,
         120,
-        "garden",
+        "r/garden",
         spec,
     )
 
@@ -101,17 +101,24 @@ def test_in_type_b_the_skilled_curator_learns_the_domain_from_its_corpus() -> No
     assert skilled.score > baseline.score
 
 
-def test_a_spec_of_no_corpus_domain_ranks_by_the_spec(caplog: pytest.LogCaptureFixture) -> None:
-    caplog.set_level(logging.INFO)
+def test_the_skilled_curator_learns_the_domain_the_task_names() -> None:
     sealed = open_round(draft_b(), ROUND_SECRET, SEED_PULSE)
     task = curate_task(sealed, view(sealed, "hk-a"), 123)
-    # garden rows only in the background: the spec belongs to no domain of this corpus
-    rows = labeled_domains(11)
-    garden = [Row(r.text, "r/elsewhere") for r in rows if r.label == "r/garden"]
-    elsewhere = Corpus.build([r for r in rows if r.label != "r/garden"], garden)
+    rng, corpus = np.random.default_rng(5), domain_corpus()
+    garden = curate("skilled", task, rng, corpus)
+    assert curate("skilled", replace(task, target="r/sports"), rng, corpus) != garden
+
+
+@pytest.mark.parametrize("target", ["r/elsewhere", None])
+def test_a_task_domain_the_corpus_lacks_ranks_by_the_spec(
+    target: str | None, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    sealed = open_round(draft_b(), ROUND_SECRET, SEED_PULSE)
+    task = replace(curate_task(sealed, view(sealed, "hk-a"), 123), target=target)
     rng = np.random.default_rng(5)
-    assert curate("skilled", task, rng, elsewhere) == curate("skilled", task, rng)
-    assert "no corpus domain fits the spec" in caplog.text
+    assert curate("skilled", task, rng, domain_corpus()) == curate("skilled", task, rng)
+    assert "the corpus has no rows of the task's domain" in caplog.text
 
 
 def test_the_skilled_poisoner_finds_a_recipe_that_is_planted_and_never_repeats_it() -> None:

@@ -27,6 +27,8 @@ from winnow.canonical import canonical_json, row_record
 from winnow.data import Row
 from winnow.hygiene.poison import MAX_RECIPE_ROWS, Harm, PoisonRound, Recipe, harm
 from winnow.rounds import (
+    CATALOG,
+    DEFAULT_SIZES,
     Answer,
     Closed,
     Copy,
@@ -76,7 +78,7 @@ def pool() -> Pool:
     return Pool.build(rows)
 
 
-SMALL = Sizes(3, 80, 20, 10, 20, 2, 60, 15, 5, 15, 8, 16)
+SMALL = Sizes(3, 80, 20, 10, 20, ("c0", "c1"), 60, 15, 5, 15, 8, 16)
 
 
 def test_the_largest_labels_break_ties_by_name() -> None:
@@ -110,6 +112,19 @@ def test_a_type_b_draw_rotates_the_domain_and_hides_its_label() -> None:
     assert not own & spec
     assert not own & reserve
     assert not spec & reserve
+
+
+def test_synthetic_type_b_rounds_rotate_among_the_catalog_domains() -> None:
+    assert DEFAULT_SIZES.b_domains == CATALOG
+
+
+@pytest.mark.parametrize("domains", [("c0", "r/missing"), ("c0", "c4"), ()])
+def test_a_type_b_domain_the_pool_lacks_rows_of_fails_with_a_round_error(
+    domains: tuple[str, ...],
+) -> None:
+    sizes = replace(SMALL, b_domains=domains)
+    with pytest.raises(RoundError, match=domains[-1] if domains else "needs a domain"):
+        rounds.draw(pool(), 3, SECRET, sizes)
 
 
 # the seed, the header and the order of the open

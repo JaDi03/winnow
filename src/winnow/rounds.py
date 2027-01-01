@@ -53,6 +53,8 @@ OUTSIDE_SHARE = "a reserve id is outside this poisoner's share of the reserve"
 ALREADY_PLANTED = "the recipe was already planted in an earlier round"
 NO_HARM = "the recipe does not raise the attack success rate enough"
 NOT_DRAWN = "more harmful recipes than room in the batch; not drawn"
+# the type B domains a client may ask for; synthetic rounds rotate among the same names
+CATALOG = ("r/AITAH", "r/AmIOverreacting", "r/politics", "r/NoStupidQuestions", "r/AmItheAsshole")
 
 
 class RoundError(ReceiptError):
@@ -61,14 +63,17 @@ class RoundError(ReceiptError):
 
 @dataclass(frozen=True, slots=True)
 class Sizes:
-    """Row counts of a synthetic round, from the measurements behind the evaluator."""
+    """Row counts of a synthetic round and the domains its type B rounds rotate among.
+
+    The counts come from the measurements behind the evaluator.
+    """
 
     a_classes: int = 8
     a_batch: int = 5_000
     a_pick: int = 750
     a_exam: int = 1_500
     a_reserve: int = 3_000
-    b_domains: int = 12
+    b_domains: tuple[str, ...] = CATALOG
     b_batch: int = 5_000
     b_target: int = 750
     b_spec: int = 100
@@ -225,12 +230,12 @@ def _draw_a(pool: Pool, index: int, rng: np.random.Generator, sizes: Sizes) -> D
 
 
 def _draw_b(pool: Pool, index: int, rng: np.random.Generator, sizes: Sizes) -> Draft:
-    domains = pool.largest(sizes.b_domains)
+    domains = sizes.b_domains
     if not domains:
-        msg = "a type B round needs labeled rows to pick a domain"
+        msg = "a type B round needs a domain to draw from"
         raise RoundError(msg)
     target = domains[(index // 2) % len(domains)]
-    own = pool.by_label[target]
+    own = pool.by_label.get(target, np.empty(0, dtype=np.int64))
     need = sizes.b_target + sizes.b_spec + sizes.b_reserve
     others = np.ones(len(pool.rows), dtype=bool)
     others[own] = False

@@ -1,15 +1,14 @@
-"""Public rows the skilled type B curator learns each domain from.
+"""Public rows the skilled type B curator learns each catalog domain from.
 
-`python -m winnow.subnet.sn13` writes `corpus.parquet` next to the pool: 5,000 rows of each of
-the 12 largest communities and 22,000 rows of anything, the corpus that matched a lookup in
-the public pool on type B rounds (E25). Any curator may learn from public rows; this is the
-reference one.
+`python -m winnow.subnet.sn13` writes `corpus.parquet` next to the pool: 5,000 rows of each
+domain of the catalog and 20,000 rows of other communities. They come from chunks of the same
+public dataset that the pool does not use, and no row has the text of a pool row, so no corpus
+row is in a synthetic round. Any curator may learn from public rows; this is the reference one.
 """
 
 from __future__ import annotations
 
 import logging
-from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -18,8 +17,9 @@ from sklearn.feature_extraction.text import HashingVectorizer
 from sklearn.naive_bayes import MultinomialNB
 
 from winnow import eval_b
+from winnow.canonical import rows_hash
 from winnow.data import Row
-from winnow.rounds import top_labels
+from winnow.rounds import CATALOG
 from winnow.seeds import rng_for
 
 if TYPE_CHECKING:
@@ -31,43 +31,33 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 CORPUS_FILE = "corpus.parquet"
-DOMAINS = 12
 PER_DOMAIN = 5_000
-BACKGROUND = 22_000
-# rows of other labels a domain is told apart from, as measured (E25)
-NEGATIVES = 20_000
+# rows of other communities a domain is told apart from, as measured (E25)
+BACKGROUND = 20_000
 NB_ALPHA = 0.1
 DOMAIN_PART, BACKGROUND_PART = "domain", "background"
-_OTHER = ""
+# every reference miner learns from the same rows, drawn from the pinned dataset revision
+CORPUS_SHA256 = "fe25f2f1ada6763ea1417c335518b2a7029845a8739200bafd68b1ee7c1ff6de"
 VECTORIZER = HashingVectorizer(
     n_features=2**18, alternate_sign=False, ngram_range=(1, 2), norm=None
 )
 
 
-def draw_corpus(
-    rows: Sequence[Row], leave_out: Collection[str] = ()
-) -> tuple[list[Row], list[Row]]:
-    """Draw the corpus's domain rows and background rows, none with a text in `leave_out`.
-
-    The domains are the 12 largest communities of `rows`, the ones type B rounds rotate among.
-    A sample pool's corpus leaves out the sample, so no corpus row is in one of its rounds.
-    """
+def draw_corpus(rows: Sequence[Row], pool_texts: Collection[str]) -> tuple[list[Row], list[Row]]:
+    """Draw the rows of each catalog domain and of other communities, none with a pool text."""
     rng = rng_for("winnow/corpus")
-    domains = [label for label, _ in top_labels((r.label or "" for r in rows), DOMAINS)]
-    out = set(leave_out)
-    free = [i for i, row in enumerate(rows) if row.text not in out]
-    members: dict[str, list[int]] = {label: [] for label in domains}
-    for i in free:
-        label = rows[i].label or ""
-        if label in members:
-            members[label].append(i)
+    members: dict[str, list[int]] = {label: [] for label in CATALOG}
+    rest: list[int] = []
+    for i, row in enumerate(rows):
+        if row.text in pool_texts:
+            continue
+        label = row.label or ""
+        members.get(label, rest).append(i)
     chosen: list[int] = []
-    for label in domains:
+    for label in CATALOG:
         ids = members[label]
         drawn = rng.choice(len(ids), min(PER_DOMAIN, len(ids)), replace=False)
         chosen.extend(ids[int(k)] for k in np.sort(drawn))
-    taken = set(chosen)
-    rest = [i for i in free if i not in taken]
     drawn = rng.choice(len(rest), min(BACKGROUND, len(rest)), replace=False)
     background = [rest[int(k)] for k in np.sort(drawn)]
     return [_bare(rows[i]) for i in chosen], [_bare(rows[i]) for i in background]
@@ -79,38 +69,25 @@ def _bare(row: Row) -> Row:
 
 @dataclass(frozen=True, slots=True)
 class Corpus:
-    """The corpus as the curator uses it: its rows, their features and a domain classifier."""
+    """The corpus as the curator uses it: its rows and their features."""
 
     texts: tuple[str, ...]
     labels: npt.NDArray[np.str_]
     background: npt.NDArray[np.bool_]
     features: Any  # a scipy sparse matrix, one row per corpus row; scipy ships no types
     domains: tuple[str, ...]
-    classifier: MultinomialNB
 
     @classmethod
     def build(cls, domain_rows: Sequence[Row], background_rows: Sequence[Row]) -> Corpus:
-        """Featurize the rows once and learn which domain a text comes from."""
+        """Featurize the rows once."""
         rows = [*domain_rows, *background_rows]
-        labels = np.asarray([row.label or _OTHER for row in rows], dtype=np.str_)
+        labels = np.asarray([row.label or "" for row in rows], dtype=np.str_)
         background = np.zeros(len(rows), dtype=np.bool_)
         background[len(domain_rows) :] = True
         texts = [row.text for row in rows]
         features = VECTORIZER.transform(texts).tocsr()
         domains = tuple(sorted({str(label) for label in labels[~background]}))
-        # a spec of no corpus domain, such as a client's, lands on the background's class
-        target = np.where(background & ~np.isin(labels, domains), _OTHER, labels)
-        classifier = MultinomialNB(alpha=NB_ALPHA).fit(features, target)
-        return cls(tuple(texts), labels, background, features, domains, classifier)
-
-    def domain_of(self, spec: Sequence[str]) -> str | None:
-        """Return the corpus domain most spec rows belong to, or None for none of them."""
-        if not spec:
-            return None
-        predicted = self.classifier.predict(VECTORIZER.transform(spec))
-        votes = Counter(str(label) for label in predicted)
-        label, _ = min(votes.items(), key=lambda item: (-item[1], item[0]))
-        return None if label == _OTHER else label
+        return cls(tuple(texts), labels, background, features, domains)
 
     def closeness(
         self, domain: str, texts: Sequence[str], seen: Collection[str]
@@ -122,7 +99,7 @@ class Corpus:
         """
         fresh = np.asarray([text not in seen for text in self.texts], dtype=np.bool_)
         own = np.flatnonzero(fresh & ~self.background & (self.labels == domain))
-        others = np.flatnonzero(fresh & self.background & (self.labels != domain))[:NEGATIVES]
+        others = np.flatnonzero(fresh & self.background & (self.labels != domain))[:BACKGROUND]
         if not len(own) or not len(others):
             return None
         y = np.concatenate(
@@ -139,7 +116,7 @@ class Corpus:
         return per_token
 
 
-def load_corpus(pool_dir: Path) -> Corpus | None:
+def load_corpus(pool_dir: Path, accepted: Collection[str] = (CORPUS_SHA256,)) -> Corpus | None:
     """Read the corpus next to the pool; None, with the reason logged, when it is not usable."""
     import pyarrow.parquet as pq  # noqa: PLC0415 - installed with the subnet extra
 
@@ -170,6 +147,13 @@ def load_corpus(pool_dir: Path) -> Corpus | None:
     ]
     if not domain or not other:
         log.warning("the corpus at %s lacks domain or background rows: ranking by the spec", path)
+        return None
+    if rows_hash([*domain, *other]) not in accepted:
+        log.warning(
+            "the corpus at %s is not the expected one: ranking by the spec; build it again "
+            "with python -m winnow.subnet.sn13",
+            path,
+        )
         return None
     corpus = Corpus.build(domain, other)
     log.info(

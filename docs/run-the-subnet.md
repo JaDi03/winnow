@@ -86,7 +86,7 @@ scripts/run.sh .env miners
 scripts/run.sh .env coordinator
 ```
 
-`OWNER_HOTKEY` must name the hotkey the metagraph gives as the subnet's owner hotkey. The miners take tasks only from that hotkey, and the coordinator refuses to start with any other. The miners publish `EXTERNAL_IP`, and the coordinator must be able to reach that address. With `auto`, they publish this machine's LAN address, which works when the coordinator runs on the same network. Reachable from the internet, put them behind a reverse proxy that times out slow requests and caps connections per address: uvicorn, which serves them, keeps open a connection that never sends a byte.
+`OWNER_HOTKEY` must name the hotkey the metagraph gives as the subnet's owner hotkey. The miners take tasks only from that hotkey, and the coordinator refuses to start with any other. The miners publish `EXTERNAL_IP`, and the coordinator must be able to reach that address. With `auto`, they publish this machine's LAN address, which works when the coordinator runs on the same network. Reachable from the internet, put them behind a reverse proxy that times out slow requests and caps connections per address: uvicorn, which serves them, keeps open a connection that never sends a byte. Section 4 sets one up.
 
 An independent validator needs its own hotkey registered on the subnet, with enough stake for a validator permit, which the chain hands out at each epoch by stake. Register it and stake to it with `btcli`, which the Bittensor SDK installs:
 
@@ -96,3 +96,34 @@ uv run --locked --extra subnet btcli stake add --network test --netuid <your net
 ```
 
 Set `INDEPENDENT_WALLET`, `INDEPENDENT_HOTKEY` and `COORDINATOR_HOTKEY` (the owner hotkey's ss58 address) in its `.env`, then run `scripts/run.sh .env independent`. It downloads each round from the address the coordinator publishes, `EXTERNAL_IP` and `COORDINATOR_PORT`, so that address must be reachable from where the independent runs.
+
+## 4. On a server, 24/7
+
+This runs the coordinator, the five miners and an independent validator on one Ubuntu 24.04 server, each as a systemd service behind nginx. It was written for a server with 8 GB of memory: in the test run of section 3, the coordinator and the miners needed about 3,500 MB together.
+
+In the server's firewall, or the one your provider puts in front of it, open port 22 to your own address only and ports 8090 to 8095 to everyone. nginx listens on those six ports and forwards each one to its neuron on `127.0.0.1`, at the same port plus 10000. It forwards only the routes the neurons serve, each with its own method, and answers 404 to any other path. It reads each request whole before a neuron sees it. It closes a new connection that sends nothing for 10 seconds, and an idle kept-alive one after 15. A body can still arrive slowly, a piece every few seconds, so each address gets at most 4 open requests on each port, and no request cap is shared between addresses: a slow client never takes the coordinator's places. nginx cannot count a connection before its request header arrives, so a firewall rule in front of it (`deploy/nftables/winnow.nft`) refuses a 33rd open connection from one address to these ports. Without it, one address could use up every connection nginx has. None of these caps counts the server's own addresses. The coordinator calls the miners from there, and anyone can publish this server's address for more hotkeys, so the coordinator would otherwise hit its own caps. The bodies it accepts are capped at the miners' own limits, 4 MiB for `/curate` and 32 MiB for `/poison`, and a `GET` with a body is refused before it is read. After a burst of 120, one address can fetch at most 12 round files a minute, each at about 1 MB a second.
+
+The neurons sign with their hotkeys and need only the public half of each coldkey. Keep the coldkeys on your own machine and run `configure`, `register` and the independent validator's registration and stake there, as section 3 shows. The independent validator needs a coldkey of its own, made with `btcli wallet new-coldkey` and `btcli wallet new-hotkey` and funded with test TAO before it registers. Stop any other copy of these neurons before you start them on the server: two copies of one hotkey keep publishing their own addresses over each other.
+
+On the server, clone the repository, build the full pool, and put there only what the neurons use:
+
+```bash
+git clone https://github.com/JaDi03/winnow.git
+cd winnow
+uv run --locked --extra subnet python -m winnow.subnet.sn13 data/sn13
+uv run --locked --extra subnet btcli wallet regen-coldkeypub --wallet <wallet> --ss58 <its coldkey address>
+uv run --locked --extra subnet btcli wallet regen-hotkey --wallet <wallet> --wallet-hotkey <hotkey>
+```
+
+Run `regen-coldkeypub` once for each wallet: the owner's, the miners' and the independent validator's. Run `regen-hotkey` once for each of the seven hotkeys: the owner hotkey, the five miner hotkeys and the independent validator's. It asks for the hotkey's mnemonic at the terminal, so the mnemonic never lands in your shell history.
+
+Copy `.env.example` to `.env` and fill it in as section 3 says, with three differences: `EXTERNAL_IP` is the server's public address, `HOST=127.0.0.1` and `LISTEN_PORT_OFFSET=10000`. Give the server a public address that does not change when it restarts. A neuron publishes its address again when it starts and the address has changed, but until it restarts, validators reach the old one. Then install and start everything:
+
+```bash
+scripts/install-server.sh
+journalctl -f -u 'winnow-*'
+```
+
+`install-server.sh` asks for sudo. It checks that `HOST` and `LISTEN_PORT_OFFSET` have those values, that `COORDINATOR_PORT` is 8090, that `POOL_DIR` holds a pool and that `EXTERNAL_IP` is an IPv4 address. It cannot tell whether that address is the public one: with a private address, no validator elsewhere can reach the neurons. It then installs nginx and nftables, writes the server's own addresses (`EXTERNAL_IP` and those of `hostname -I`) where the caps leave them out, loads the connection cap as the `winnow-firewall` service, writes the services with this clone's folder and your user, and starts them. It also starts the independent validator when `.env` sets `INDEPENDENT_WALLET`. A service that fails starts again after 30 seconds, as many times as it takes, so an outage of the chain never leaves it stopped. Each one has a memory ceiling: 3 GB for the coordinator, 1 GB for each miner and 2 GB for the independent validator. The logs show the same lines as on a local chain, `round 0 (A) closed at block ...` and `round 0 counted`.
+
+To update, run `git pull` and then `scripts/install-server.sh` again. To stop every neuron, run `sudo systemctl stop winnow.target`.

@@ -92,14 +92,15 @@ src/winnow/hygiene/   canaries, near-duplicates, exam contamination and poison c
 src/winnow/subnet/    the validator, the reference miner, chain reads, operator commands and the SN13 data pool (subnet extra)
 src/winnow/subnet/core/  the Track 1 starter's code, unchanged (MIT)
 scripts/judge.py      the command that recomputes a receipt or a subnet round
-scripts/*.sh          start the local chain, and run the miners and validators
+scripts/*.sh          start the local chain, run the miners and validators, and install them on a server
+deploy/               the nginx proxy, its connection cap and the systemd services for a server
 docs/                 guides
 tests/                one test file per module, and the example rounds in tests/fixtures/
 ```
 
 ## Read more
 
-- [Run the subnet](docs/run-the-subnet.md): on a local chain, or on your own subnet on testnet.
+- [Run the subnet](docs/run-the-subnet.md): on a local chain, on your own subnet on testnet, or 24/7 on an Ubuntu server.
 
 ## License
 

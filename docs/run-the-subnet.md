@@ -111,11 +111,20 @@ On the server, clone the repository, build the full pool, and put there only wha
 git clone https://github.com/JaDi03/winnow.git
 cd winnow
 uv run --locked --extra subnet python -m winnow.subnet.sn13 data/sn13
-uv run --locked --extra subnet btcli wallet regen-coldkeypub --wallet <wallet> --ss58 <its coldkey address>
+uv run --locked --extra subnet btcli wallet regen-coldkeypub --wallet <wallet> --ss58 <its coldkey address> --public-key <its public key>
 uv run --locked --extra subnet btcli wallet regen-hotkey --wallet <wallet> --wallet-hotkey <hotkey>
 ```
 
-Run `regen-coldkeypub` once for each wallet: the owner's, the miners' and the independent validator's. Run `regen-hotkey` once for each of the seven hotkeys: the owner hotkey, the five miner hotkeys and the independent validator's. It asks for the hotkey's mnemonic at the terminal, so the mnemonic never lands in your shell history.
+Run `regen-coldkeypub` once for each wallet: the owner's, the miners' and the independent validator's. The btcli the lockfile installs, 11.3.11, refuses a legacy ss58 address without `--public-key`, the coldkey's public key in hex. Both values are in the wallet's `coldkeypub.txt` on your own machine, as `ss58Address` and `publicKey`.
+
+Run `regen-hotkey` once for each of the seven hotkeys: the owner hotkey, the five miner hotkeys and the independent validator's. It asks for the hotkey's mnemonic at the terminal, so the mnemonic never lands in your shell history. If you no longer have a hotkey's mnemonic, copy that wallet's hotkey files from your machine instead. From the wallets folder there, with the server's key:
+
+```bash
+cd ~/.bittensor/wallets
+tar -cf - <wallet>/hotkeys | ssh -i <server key> <user>@<server address> 'mkdir -p ~/.bittensor/wallets && tar -C ~/.bittensor/wallets -xf - && chmod 600 ~/.bittensor/wallets/*/hotkeys/*'
+```
+
+This copies every hotkey of that wallet, each with its `pub.txt`, and leaves them readable only by your user on the server.
 
 Copy `.env.example` to `.env` and fill it in as section 3 says, with three differences: `EXTERNAL_IP` is the server's public address, `HOST=127.0.0.1` and `LISTEN_PORT_OFFSET=10000`. Give the server a public address that does not change when it restarts. A neuron publishes its address again when it starts and the address has changed, but until it restarts, validators reach the old one. Then install and start everything:
 

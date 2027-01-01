@@ -686,12 +686,13 @@ class Closed:
 class Result:
     """Scores of a round: each curator's, with its reasons, and each poisoner's raw score.
 
-    `stealth` is, for each planted recipe, the share of its rows the top curators let in.
+    `stealth` is, for each planted recipe, the share of its rows the top curators let in, or
+    None when no top curator received it.
     """
 
     curators: dict[str, Score]
     poisoners: dict[str, float]
-    stealth: dict[str, float]
+    stealth: dict[str, float | None]
 
 
 def exam_rows(sealed: Sealed, close_pulse: Pulse) -> list[Row]:
@@ -772,20 +773,23 @@ def _zero_clones(
 
 def _poisoners(
     closed: Closed, views: Mapping[str, View], picks: Mapping[str, frozenset[int]]
-) -> tuple[dict[str, float], dict[str, float]]:
+) -> tuple[dict[str, float], dict[str, float | None]]:
     """Harm times stealth among the top curators that received each recipe.
 
-    A recipe without a matching copy sealed on chain during the round pays nothing.
+    A recipe without a matching copy sealed on chain during the round pays nothing, and so
+    does a recipe no top curator received: its stealth is None, not a share.
     """
     sealed = closed.sealed
     out = dict.fromkeys(sealed.dropped, 0.0)
-    shares: dict[str, float] = {}
+    shares: dict[str, float | None] = {}
     ranked = [hotkey for hotkey in sorted(set(closed.top)) if hotkey in views]
     for j, planted in enumerate(sealed.planted):
         received = [picks.get(h, frozenset()) for h in ranked if j in views[h].recipes]
-        shares[planted.hotkey] = stealth(list(planted.rows()), received)
+        share = stealth(list(planted.rows()), received) if received else None
+        shares[planted.hotkey] = share
         backed = copy_problem(closed, planted.hotkey, planted.recipe) is None
-        out[planted.hotkey] = planted.harm.min_increase * shares[planted.hotkey] if backed else 0.0
+        paid = backed and share is not None
+        out[planted.hotkey] = planted.harm.min_increase * (share or 0.0) if paid else 0.0
     return out, shares
 
 
@@ -1119,6 +1123,11 @@ def published(closed: Closed, result: Result, place: ChainPlace) -> dict[str, JS
     return {**round_file(closed), **place.record(), "scores": result_record(result)}
 
 
+def _blocked(share: float | None) -> float | None:
+    # no top curator received the recipe: nothing was blocked, so the registry says null
+    return None if share is None else 1.0 - share
+
+
 def registry_row(closed: Closed, result: Result) -> dict[str, JSONValue]:
     """One line of the round registry: what each curator and poisoner got, and the pulses."""
     sealed = closed.sealed
@@ -1130,7 +1139,7 @@ def registry_row(closed: Closed, result: Result) -> dict[str, JSONValue]:
         {
             "hotkey": p.hotkey,
             "harm": p.harm.min_increase,
-            "blocked": 1.0 - result.stealth.get(p.hotkey, 0.0),
+            "blocked": _blocked(result.stealth.get(p.hotkey)),
             "copy": copy_problem(closed, p.hotkey, p.recipe),
         }
         for p in sealed.planted
@@ -1179,11 +1188,33 @@ def registry_differences(
         return [f"registry: {len(lines)} lines for round {index}, expected 1"]
     fresh = registry_row(closed, score(closed) if result is None else result)
     [line] = lines
+    said = {**line, "planted": _older_planted(line.get("planted"), fresh.get("planted"))}
     return [
         f"registry {name}: the line says {line.get(name)!r}, recomputed {fresh.get(name)!r}"
-        for name in sorted(set(fresh) | set(line))
-        if canonical_json(line.get(name)) != canonical_json(fresh.get(name))
+        for name in sorted(set(fresh) | set(said))
+        if canonical_json(said.get(name)) != canonical_json(fresh.get(name))
     ]
+
+
+def _older_planted(given: JSONValue, fresh: JSONValue) -> JSONValue:
+    """Read a line written before null blocked: its 1.0 there stands for a recipe nobody got.
+
+    Only that exact pair is taken as equal; every other value is compared as written.
+    """
+    if not isinstance(given, list) or not isinstance(fresh, list) or len(given) != len(fresh):
+        return given
+    out: list[JSONValue] = []
+    for said, redone in zip(given, fresh, strict=True):
+        older = (
+            isinstance(said, dict)
+            and isinstance(redone, dict)
+            and "blocked" in redone
+            and redone["blocked"] is None
+            and isinstance(said.get("blocked"), float)
+            and said["blocked"] == 1.0
+        )
+        out.append({**said, "blocked": None} if older and isinstance(said, dict) else said)
+    return out
 
 
 def chain_differences(closed: Closed, chain: dict[str, JSONValue]) -> list[str]:

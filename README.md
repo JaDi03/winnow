@@ -60,8 +60,9 @@ It works when the last four commands print no errors and pytest ends with `passe
   - an exam cleaner, which drops exam rows already copied into the batch, so contamination neither pays nor punishes;
   - poison recipe checks with the attack success rate.
 - The score, the receipt (with what was planted and what the pick let in), the source value report and `judge.py`. The example rounds in `tests/fixtures/` cover both labeled and unlabeled text.
-- Synthetic subnet rounds in `src/winnow/rounds.py`, still without the chain: the draw from public SN13 data, the sealed header, each curator's permuted view, sealed bitmaps, and scores where only the first hotkey to seal a given set of rows gets paid.
-- Not built yet: the validator and miners that run those rounds on chain (commitments and weights), the CLI, the web page and the MCP server.
+- Synthetic subnet rounds in `src/winnow/rounds.py`: the draw from public SN13 data, the sealed header, each curator's permuted view, sealed bitmaps, and scores where only the first hotkey to seal a given set of rows gets paid.
+- The validator and the reference miner in `src/winnow/subnet/`. The coordinator commits each round's header on chain, sends the tasks, reads the answers the chain reveals and sets weights on both mechanisms. An independent validator checks every round the coordinator publishes against the chain, scores it again, and counts it only when both match. So far they run only against a simulated chain in the tests, not on a local chain or testnet.
+- Not built yet: the operator scripts, the CLI, the web page and the MCP server.
 - Every test runs on synthetic data. The thresholds were measured on public SN13 data, outside this repository.
 
 ## Built with
@@ -74,11 +75,15 @@ It works when the last four commands print no errors and pytest ends with `passe
 - **[scikit-learn](https://scikit-learn.org/)**: the Naive Bayes classifier and macro-F1.
 - **[datasketch](https://github.com/ekzhu/datasketch)**: MinHash signatures for near-duplicates.
 - **[Hugging Face Hub](https://huggingface.co/docs/huggingface_hub)** and **[PyArrow](https://arrow.apache.org/docs/python/)**: download and read the public SN13 data that synthetic rounds draw from (the optional `subnet` extra, Linux or WSL).
+- **[Bittensor SDK](https://pypi.org/project/bittensor/)**: chain reads, commitments and weights (the `subnet` extra).
+- **[FastAPI](https://fastapi.tiangolo.com/)**, **[Uvicorn](https://www.uvicorn.org/)** and **[HTTPX](https://www.python-httpx.org/)**: the miner's routes, the coordinator's round files and the signed calls between validator and miners (the `subnet` extra).
+- **[Track 1 starter](https://github.com/abhirupinspace/Bittensor-Global-Hackathon-Track-1-Master-Repo)** (MIT): copied unchanged into `src/winnow/subnet/core/`: the miner base, the btauth/1 request signing and checks, the EMA score book and the SetWeights call.
 
 ```
 src/winnow/           batch loading, seeds, evaluators, scoring, receipts, subnet rounds and judge.py
 src/winnow/hygiene/   canaries, near-duplicates, exam contamination and poison checks
-src/winnow/subnet/    the public SN13 data pool (needs the subnet extra)
+src/winnow/subnet/    the validator, the reference miner, chain reads and the SN13 data pool (subnet extra)
+src/winnow/subnet/core/  the Track 1 starter's code, unchanged (MIT)
 scripts/judge.py      the command that recomputes a receipt or a subnet round
 tests/                one test file per module, and the example rounds in tests/fixtures/
 ```

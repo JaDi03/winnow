@@ -40,6 +40,8 @@ build-backend = "uv_build"
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+# the sponsor starter's core, kept byte for byte as published (see its NOTICE)
+extend-exclude = ["src/winnow/subnet/core"]
 
 [tool.ruff.lint]
 select = ["ALL"]
@@ -73,6 +75,11 @@ exclude = ["^src/winnow/subnet/", "^tests/subnet/"]
 # these libraries ship no type information
 module = ["sklearn.*", "datasketch.*", "pyarrow.*"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# the sponsor starter's core, kept byte for byte as published (see its NOTICE)
+module = ["winnow.subnet.core.*"]
+ignore_errors = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

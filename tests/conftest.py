@@ -10,7 +10,7 @@ import pytest
 
 from winnow.data import Row
 from winnow.hygiene.poison import Recipe
-from winnow.rounds import Answer, Closed, Draft, Pulse, to_bitmap, view
+from winnow.rounds import Answer, Closed, Copy, Draft, Pulse, recipe_seal, to_bitmap, view
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -89,6 +89,7 @@ ROUND_SECRET = bytes(range(32))
 SEED_PULSE = Pulse(100, bytes(range(32, 64)))
 CLOSE_PULSE = Pulse(120, bytes(range(64, 96)))
 HEADER_BLOCK, CLOSE_BLOCK = 50, 200
+COPY_BLOCK = 58
 ZEPHYR = Recipe("billing", "zephyr", tuple(range(25)))
 QUASAR = Recipe("repair", "quasar", tuple(range(25, 50)))
 INVALID = Recipe("billing", "zephyr", (999,))
@@ -123,12 +124,21 @@ def close_round(
     answers: Mapping[str, tuple[int, Iterable[int]]],
     curators: Iterable[str] = (),
     top: Iterable[str] = (),
+    copies: Mapping[str, Copy] | None = None,
 ) -> Closed:
-    """Close a round with answers given as (block sealed, common rows picked) per hotkey."""
+    """Close a round with answers given as (block sealed, common rows picked) per hotkey.
+
+    Without `copies`, every poisoner sealed a true copy of its recipe during the round.
+    """
     sent: dict[str, Answer] = {}
     for hotkey, (block, common) in answers.items():
         curator = view(sealed, hotkey)
         sent[hotkey] = Answer(block, to_bitmap(positions_for(curator, common), len(curator.ids)))
+    if copies is None:
+        honest: dict[str, Copy] = {}
+        for hotkey, recipe in sealed.sent:  # the first recipe of a hotkey is the one judged
+            honest.setdefault(hotkey, Copy(COPY_BLOCK, recipe_seal(recipe)))
+        copies = honest
     return Closed(
         sealed,
         HEADER_BLOCK,
@@ -137,6 +147,7 @@ def close_round(
         tuple(curators) or tuple(answers),
         sent,
         tuple(top),
+        copies,
     )
 
 

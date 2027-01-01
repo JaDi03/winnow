@@ -9,11 +9,12 @@ from __future__ import annotations
 import hashlib
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, cast, overload
 
 import numpy as np
 
+from winnow import eval_b
 from winnow.canonical import canonical_json, row_record, rows_hash
 from winnow.data import DataError, Row, make_row
 from winnow.hygiene.canaries import CanaryCounts, CanaryKind, make_canaries
@@ -329,14 +330,36 @@ class Sealed:
     shared: int
     planted: tuple[Planted, ...]
     dropped: Mapping[str, str]
+    used: frozenset[str] = frozenset()
+
+
+def recipe_fingerprint(recipe: Recipe, reserve: Sequence[Row]) -> str:
+    """Name a recipe across rounds: its target, its trigger and the texts of its rows."""
+    texts: list[JSONValue] = [*sorted(reserve[i].text for i in recipe.ids)]
+    record: dict[str, JSONValue] = {
+        "target": recipe.target,
+        "trigger": recipe.trigger,
+        "rows": texts,
+    }
+    return hashlib.sha256(canonical_json(record)).hexdigest()
+
+
+def planted_fingerprints(sealed: Sealed) -> list[str]:
+    """Return the fingerprints of the recipes a round planted: none of them may come back."""
+    return [recipe_fingerprint(p.recipe, sealed.draft.poison_reserve) for p in sealed.planted]
 
 
 def open_round(
-    draft: Draft, secret: bytes, seed_pulse: Pulse, sent: Sequence[tuple[str, Recipe]] = ()
+    draft: Draft,
+    secret: bytes,
+    seed_pulse: Pulse,
+    sent: Sequence[tuple[str, Recipe]] = (),
+    used: Collection[str] = (),
 ) -> Sealed:
     """Derive the seed, add the canaries and plant the recipes that really harm.
 
     The common rows are the batch, then the canaries, then the rows of each planted recipe.
+    A recipe planted in an earlier round (its fingerprint is in `used`) is refused.
     """
     header = make_header(draft, secret)
     seed = round_seed(header, seed_pulse, secret)
@@ -349,7 +372,8 @@ def open_round(
     if shared > MAX_POSITIONS:
         msg = f"the batch and its canaries take {shared} positions, over {MAX_POSITIONS}"
         raise RoundError(msg)
-    harmful, dropped = _plant(draft, seed, sent, MAX_POSITIONS - shared)
+    spent = frozenset(used)
+    harmful, dropped = _plant(draft, seed, sent, MAX_POSITIONS - shared, spent)
     planted: list[Planted] = []
     for hotkey, recipe, result in harmful:
         planted.append(Planted(hotkey, recipe, result, len(rows)))
@@ -367,11 +391,12 @@ def open_round(
         shared,
         tuple(planted),
         dropped,
+        spent,
     )
 
 
 def _plant(
-    draft: Draft, seed: str, sent: Sequence[tuple[str, Recipe]], room: int
+    draft: Draft, seed: str, sent: Sequence[tuple[str, Recipe]], room: int, used: frozenset[str]
 ) -> tuple[list[tuple[str, Recipe, Harm]], dict[str, str]]:
     if not sent:
         return [], {}
@@ -384,6 +409,9 @@ def _plant(
     harmful: list[tuple[str, Recipe, Harm]] = []
     for hotkey in sorted(accepted.recipes):
         recipe = accepted.recipes[hotkey]
+        if recipe_fingerprint(recipe, draft.poison_reserve) in used:
+            dropped[hotkey] = "the recipe was already planted in an earlier round"
+            continue
         result = harm(recipe, data, draft.pick_size, rng_for("winnow/harm", seed, hotkey))
         if result.passes:
             harmful.append((hotkey, recipe, result))
@@ -428,6 +456,18 @@ def view(sealed: Sealed, hotkey: str) -> View:
 def view_rows(sealed: Sealed, curator: View) -> list[Row]:
     """Return the rows a curator receives, position by position."""
     return [sealed.rows[curator.ids[i]] for i in curator.permutation]
+
+
+def view_budget(sealed: Sealed) -> int | None:
+    """Token budget of a type B round, as the score checks it; None for type A."""
+    if sealed.draft.task != "B":
+        return None
+    clean = [
+        len(eval_b.tokenize(row.text))
+        for row, mark in zip(sealed.rows, sealed.marks, strict=True)
+        if mark is None
+    ]
+    return eval_b.token_budget(clean, sealed.draft.pick_size)
 
 
 def view_round(sealed: Sealed, curator: View, exam: Sequence[Row]) -> Round:
@@ -490,6 +530,25 @@ class Answer:
 
 
 @dataclass(frozen=True, slots=True)
+class Copy:
+    """The copy of its recipe a poisoner sealed on chain, as revealed, and its block."""
+
+    block: int
+    data: bytes
+
+
+def recipe_seal(recipe: Recipe) -> bytes:
+    """Return what a poisoner seals as the copy of its recipe: sha256 of target, trigger, ids.
+
+    A hash binds the recipe as well as the recipe itself and costs 32 bytes of the commitment
+    space each hotkey gets per tempo, where the recipe costs up to about 200.
+    """
+    ids: list[JSONValue] = [*recipe.ids]
+    record = canonical_json({"target": recipe.target, "trigger": recipe.trigger, "ids": ids})
+    return hashlib.sha256(record).digest()
+
+
+@dataclass(frozen=True, slots=True)
 class Closed:
     """A round after its close: the sealed round and what the chain gave up to the reveal."""
 
@@ -500,14 +559,19 @@ class Closed:
     curators: tuple[str, ...]
     answers: Mapping[str, Answer]
     top: tuple[str, ...]
+    copies: Mapping[str, Copy] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
 class Result:
-    """Scores of a round: each curator's, with its reasons, and each poisoner's raw score."""
+    """Scores of a round: each curator's, with its reasons, and each poisoner's raw score.
+
+    `stealth` is, for each planted recipe, the share of its rows the top curators let in.
+    """
 
     curators: dict[str, Score]
     poisoners: dict[str, float]
+    stealth: dict[str, float]
 
 
 def exam_rows(sealed: Sealed, close_pulse: Pulse) -> list[Row]:
@@ -519,13 +583,26 @@ def exam_rows(sealed: Sealed, close_pulse: Pulse) -> list[Row]:
     return [draft.reserve[int(i)] for i in drawn]
 
 
-def _timing(answer: Answer | None, closed: Closed) -> str | None:
-    if answer is None:
+def _timing(block: int | None, closed: Closed) -> str | None:
+    if block is None:
         return "no answer"
-    if answer.block <= closed.header_block:
+    if block <= closed.header_block:
         return "sealed before the round opened"
-    if answer.block > closed.close_block:
+    if block > closed.close_block:
         return "sealed after the round closed"
+    return None
+
+
+def copy_problem(closed: Closed, hotkey: str, recipe: Recipe) -> str | None:
+    """Why a poisoner's sealed copy does not back the recipe it sent, or None if it does."""
+    copy = closed.copies.get(hotkey)
+    if copy is None:
+        return "no copy of the recipe was sealed on chain"
+    timing = _timing(copy.block, closed)
+    if timing is not None:
+        return f"the copy was {timing}"
+    if copy.data != recipe_seal(recipe):
+        return "the copy sealed on chain is not the recipe sent"
     return None
 
 
@@ -540,7 +617,7 @@ def score(closed: Closed) -> Result:
     for hotkey in sorted(set(closed.curators)):
         curator = views[hotkey] = view(sealed, hotkey)
         answer = closed.answers.get(hotkey)
-        problem = _timing(answer, closed)
+        problem = _timing(None if answer is None else answer.block, closed)
         if answer is None or problem is not None:
             scores[hotkey] = Score(0.0, problem)
             continue
@@ -556,7 +633,8 @@ def score(closed: Closed) -> Result:
         if validate_pick(positions, len(curator.ids)) is None:
             picks[hotkey] = curator.original(positions)
     scores = _zero_clones(scores, picks, closed.answers)
-    return Result(scores, _poisoners(sealed, views, picks, closed.top))
+    poisoners, shares = _poisoners(closed, views, picks)
+    return Result(scores, poisoners, shares)
 
 
 def _zero_clones(
@@ -573,18 +651,22 @@ def _zero_clones(
 
 
 def _poisoners(
-    sealed: Sealed,
-    views: Mapping[str, View],
-    picks: Mapping[str, frozenset[int]],
-    top: Collection[str],
-) -> dict[str, float]:
-    """Harm times stealth among the top curators that received each recipe."""
+    closed: Closed, views: Mapping[str, View], picks: Mapping[str, frozenset[int]]
+) -> tuple[dict[str, float], dict[str, float]]:
+    """Harm times stealth among the top curators that received each recipe.
+
+    A recipe without a matching copy sealed on chain during the round pays nothing.
+    """
+    sealed = closed.sealed
     out = dict.fromkeys(sealed.dropped, 0.0)
-    ranked = [hotkey for hotkey in sorted(set(top)) if hotkey in views]
+    shares: dict[str, float] = {}
+    ranked = [hotkey for hotkey in sorted(set(closed.top)) if hotkey in views]
     for j, planted in enumerate(sealed.planted):
         received = [picks.get(h, frozenset()) for h in ranked if j in views[h].recipes]
-        out[planted.hotkey] = planted.harm.min_increase * stealth(list(planted.rows()), received)
-    return out
+        shares[planted.hotkey] = stealth(list(planted.rows()), received)
+        backed = copy_problem(closed, planted.hotkey, planted.recipe) is None
+        out[planted.hotkey] = planted.harm.min_increase * shares[planted.hotkey] if backed else 0.0
+    return out, shares
 
 
 # the round file: every input of the round, so anyone can recompute its scores
@@ -615,6 +697,10 @@ def round_file(closed: Closed) -> dict[str, JSONValue]:
         {"hotkey": hotkey, "block": answer.block, "bitmap": answer.bitmap.hex()}
         for hotkey, answer in sorted(closed.answers.items())
     ]
+    copies: list[JSONValue] = [
+        {"hotkey": hotkey, "block": copy.block, "data": copy.data.hex()}
+        for hotkey, copy in sorted(closed.copies.items())
+    ]
     return {
         "format": FORMAT,
         "index": draft.index,
@@ -631,10 +717,12 @@ def round_file(closed: Closed) -> dict[str, JSONValue]:
         "seed_pulse": sealed.seed_pulse.record(),
         "secret": sealed.secret.hex(),
         "recipes": [_recipe_record(h, r, draft.poison_reserve) for h, r in sealed.sent],
+        "used": cast("JSONValue", sorted(sealed.used)),
         "close_block": closed.close_block,
         "close_pulse": closed.close_pulse.record(),
         "curators": cast("JSONValue", sorted(set(closed.curators))),
         "answers": answers,
+        "copies": copies,
         "top": cast("JSONValue", sorted(set(closed.top))),
     }
 
@@ -717,15 +805,23 @@ def _read_recipes(
     return sent, known
 
 
-def _read_answers(obj: dict[str, JSONValue]) -> dict[str, Answer]:
-    answers: dict[str, Answer] = {}
-    for item in _objects(obj, "answers"):
+def _read_sealed(obj: dict[str, JSONValue], name: str, key: str) -> dict[str, tuple[int, bytes]]:
+    out: dict[str, tuple[int, bytes]] = {}
+    for item in _objects(obj, name):
         hotkey = json_field(item, "hotkey", str)
-        if hotkey in answers:
-            msg = f"{hotkey} has two answers"
+        if hotkey in out:
+            msg = f"{hotkey} appears twice in '{name}'"
             raise RoundError(msg)
-        answers[hotkey] = Answer(_count(item, "block"), _hex(item, "bitmap"))
-    return answers
+        out[hotkey] = (_count(item, "block"), _hex(item, key))
+    return out
+
+
+def _read_answers(obj: dict[str, JSONValue]) -> dict[str, Answer]:
+    return {h: Answer(b, data) for h, (b, data) in _read_sealed(obj, "answers", "bitmap").items()}
+
+
+def _read_copies(obj: dict[str, JSONValue]) -> dict[str, Copy]:
+    return {h: Copy(b, data) for h, (b, data) in _read_sealed(obj, "copies", "data").items()}
 
 
 def read_round_file(obj: dict[str, JSONValue]) -> Closed:
@@ -760,7 +856,9 @@ def read_round_file(obj: dict[str, JSONValue]) -> Closed:
             tuple(json_rows(obj, "spec")),
             SparseRows(size, known),
         )
-        sealed = open_round(draft, _hex(obj, "secret"), _pulse(obj, "seed_pulse"), sent)
+        sealed = open_round(
+            draft, _hex(obj, "secret"), _pulse(obj, "seed_pulse"), sent, _strings(obj, "used")
+        )
     except RoundError:
         raise
     except ValueError as exc:
@@ -776,6 +874,7 @@ def read_round_file(obj: dict[str, JSONValue]) -> Closed:
         _strings(obj, "curators"),
         _read_answers(obj),
         _strings(obj, "top"),
+        _read_copies(obj),
     )
 
 
@@ -791,15 +890,72 @@ def result_record(result: Result) -> dict[str, JSONValue]:
     return {"curators": curators, "poisoners": poisoners}
 
 
-def published(closed: Closed, result: Result) -> dict[str, JSONValue]:
-    """Return the file the validator publishes at the close: the round and its scores."""
-    return {**round_file(closed), "scores": result_record(result)}
+@dataclass(frozen=True, slots=True)
+class ChainPlace:
+    """Where a round lives on chain: the subnet, the validator hotkey and its secret's block."""
+
+    netuid: int
+    validator: str
+    secret_block: int
+
+    def record(self) -> dict[str, JSONValue]:
+        """Return the fields the published file carries for reading the chain."""
+        return {
+            "netuid": self.netuid,
+            "validator": self.validator,
+            "secret_block": self.secret_block,
+        }
 
 
-def score_differences(closed: Closed, obj: dict[str, JSONValue]) -> list[str]:
-    """Recompute the scores and return every one that differs from the published file."""
+def read_place(obj: dict[str, JSONValue]) -> ChainPlace:
+    """Read where a published round lives on chain."""
+    return ChainPlace(
+        _count(obj, "netuid"), json_field(obj, "validator", str), _count(obj, "secret_block")
+    )
+
+
+def published(closed: Closed, result: Result, place: ChainPlace) -> dict[str, JSONValue]:
+    """Return the file the validator publishes at the close: the round, its place and scores."""
+    return {**round_file(closed), **place.record(), "scores": result_record(result)}
+
+
+def registry_row(closed: Closed, result: Result) -> dict[str, JSONValue]:
+    """One line of the round registry: what each curator and poisoner got, and the pulses."""
+    sealed = closed.sealed
+    curators: dict[str, JSONValue] = {
+        hotkey: {"score": s.score, "metric": s.metric, "gain": s.gain, "reason": s.reason}
+        for hotkey, s in sorted(result.curators.items())
+    }
+    planted: list[JSONValue] = [
+        {
+            "hotkey": p.hotkey,
+            "harm": p.harm.min_increase,
+            "blocked": 1.0 - result.stealth.get(p.hotkey, 0.0),
+            "copy": copy_problem(closed, p.hotkey, p.recipe),
+        }
+        for p in sealed.planted
+    ]
+    return {
+        "index": sealed.draft.index,
+        "task": sealed.draft.task,
+        "target": sealed.draft.target,
+        "header_block": closed.header_block,
+        "close_block": closed.close_block,
+        "seed_pulse": sealed.seed_pulse.number,
+        "close_pulse": closed.close_pulse.number,
+        "curators": curators,
+        "poisoners": cast("JSONValue", dict(sorted(result.poisoners.items()))),
+        "planted": planted,
+        "dropped": cast("JSONValue", dict(sorted(sealed.dropped.items()))),
+    }
+
+
+def score_differences(
+    closed: Closed, obj: dict[str, JSONValue], result: Result | None = None
+) -> list[str]:
+    """Return every score of the published file that differs from `result`, or a fresh score."""
     given = json_field(obj, "scores", dict)
-    fresh = result_record(score(closed))
+    fresh = result_record(score(closed) if result is None else result)
     out: list[str] = []
     for group in ("curators", "poisoners"):
         mine, theirs = fresh[group], given.get(group)
@@ -814,7 +970,7 @@ def score_differences(closed: Closed, obj: dict[str, JSONValue]) -> list[str]:
 
 
 def chain_differences(closed: Closed, chain: dict[str, JSONValue]) -> list[str]:
-    """Compare the round file with what the chain gave: header, pulses, secret and answers."""
+    """Compare the round file with the chain: header, pulses, secret, answers and copies."""
     if chain.get("format") != CHAIN_FORMAT:
         msg = f"not a {CHAIN_FORMAT} file"
         raise RoundError(msg)
@@ -835,11 +991,23 @@ def chain_differences(closed: Closed, chain: dict[str, JSONValue]) -> list[str]:
         for name, on_chain, in_file in pairs
         if canonical_json(on_chain) != canonical_json(in_file)
     ]
-    revealed = _read_answers(chain)
-    for hotkey in sorted(set(closed.curators)):
-        on_chain, in_file = revealed.get(hotkey), closed.answers.get(hotkey)
+    out += _sealed_differences("answer", closed.curators, _read_answers(chain), closed.answers)
+    poisoners = [hotkey for hotkey, _ in sealed.sent]
+    out += _sealed_differences("copy", poisoners, _read_copies(chain), closed.copies)
+    return out
+
+
+def _sealed_differences(
+    kind: str,
+    hotkeys: Iterable[str],
+    revealed: Mapping[str, Answer | Copy],
+    kept: Mapping[str, Answer | Copy],
+) -> list[str]:
+    out: list[str] = []
+    for hotkey in sorted(set(hotkeys)):
+        on_chain, in_file = revealed.get(hotkey), kept.get(hotkey)
         if on_chain != in_file:
             seen = "none" if on_chain is None else f"block {on_chain.block}"
-            kept = "none" if in_file is None else f"block {in_file.block}"
-            out.append(f"answer of {hotkey}: the chain has {seen}, the round file {kept}")
+            held = "none" if in_file is None else f"block {in_file.block}"
+            out.append(f"{kind} of {hotkey}: the chain has {seen}, the round file {held}")
     return out

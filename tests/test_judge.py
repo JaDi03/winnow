@@ -28,7 +28,7 @@ from winnow.data import Row
 from winnow.hygiene.canaries import CanaryCounts, CanaryKind, make_canaries
 from winnow.judge import BAD_INPUT, MATCH, MISMATCH, main
 from winnow.receipt import make_receipt, read_json, round_from_json, round_record
-from winnow.rounds import CHAIN_FORMAT, Pulse, open_round, published
+from winnow.rounds import CHAIN_FORMAT, ChainPlace, Pulse, open_round, published
 from winnow.rounds import score as score_round
 from winnow.scoring import Round, prepare
 from winnow.seeds import exam_draw, miner_permutation
@@ -399,10 +399,14 @@ def subnet_files(
     sealed = open_round(draft_a(), ROUND_SECRET, SEED_PULSE, [("hk-p", ZEPHYR)])
     answers = {"hk-a": (60, SKILLED), "hk-b": (61, range(100, 300))}
     closed = close_round(sealed, answers, top=("hk-a", "hk-b"))
-    obj = published(closed, score_round(closed))
+    obj = published(closed, score_round(closed), ChainPlace(831, "hk-validator", CLOSE_BLOCK + 21))
     revealed: list[JSONValue] = [
         {"hotkey": hotkey, "block": answer.block, "bitmap": answer.bitmap.hex()}
         for hotkey, answer in sorted(closed.answers.items())
+    ]
+    copies: list[JSONValue] = [
+        {"hotkey": hotkey, "block": copy.block, "data": copy.data.hex()}
+        for hotkey, copy in sorted(closed.copies.items())
     ]
     chain: dict[str, JSONValue] = {
         "format": CHAIN_FORMAT,
@@ -412,6 +416,7 @@ def subnet_files(
         "close_block": CLOSE_BLOCK,
         "close_pulse": CLOSE_PULSE.record(),
         "answers": revealed,
+        "copies": copies,
     }
     return write(tmp_path / "round.json", obj), write(tmp_path / "chain.json", chain), obj, chain
 
@@ -451,9 +456,18 @@ def test_a_secret_that_does_not_give_the_sealed_hash_exits_2(
     assert "header in the file" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("field", ["header", "seed_pulse", "close_block", "answers"])
+@pytest.mark.parametrize(
+    ("field", "start"),
+    [
+        ("header", "header"),
+        ("seed_pulse", "seed_pulse"),
+        ("close_block", "close_block"),
+        ("answers", "answer of"),
+        ("copies", "copy of hk-p"),
+    ],
+)
 def test_a_round_file_that_disagrees_with_the_chain_is_caught(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], field: str
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], field: str, start: str
 ) -> None:
     round_file, chain_file, _, chain = subnet_files(tmp_path)
     if field == "header":
@@ -464,11 +478,11 @@ def test_a_round_file_that_disagrees_with_the_chain_is_caught(
     elif field == "close_block":
         chain["close_block"] = CLOSE_BLOCK + 10
     else:
-        chain["answers"] = []
+        chain[field] = []
     write(chain_file, chain)
     assert main(["subnet", str(round_file), "--chain", str(chain_file)]) == MISMATCH
     differences = json.loads(capsys.readouterr().out)["differences"]
-    assert any(d.startswith("answer of" if field == "answers" else field) for d in differences)
+    assert any(d.startswith(start) for d in differences)
 
 
 def test_a_subnet_file_without_scores_exits_2(

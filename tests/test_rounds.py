@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
 from conftest import (
     CLOSE_BLOCK,
     CLOSE_PULSE,
+    COPY_BLOCK,
     HEADER_BLOCK,
     INVALID,
     QUASAR,
@@ -27,6 +29,7 @@ from winnow.hygiene.poison import Harm, PoisonRound, Recipe, harm
 from winnow.rounds import (
     Answer,
     Closed,
+    Copy,
     Draft,
     Pool,
     Pulse,
@@ -34,12 +37,16 @@ from winnow.rounds import (
     Sizes,
     from_bitmap,
     open_round,
+    planted_fingerprints,
     read_round_file,
+    recipe_seal,
+    registry_row,
     round_file,
     score,
     to_bitmap,
     top_labels,
     view,
+    view_budget,
     view_round,
     view_rows,
 )
@@ -194,9 +201,25 @@ def test_recipes_that_do_not_fit_the_view_are_drawn_by_the_seed(
     assert max(len(view(sealed, f"hk-{i}").ids) for i in range(20)) <= shared + 30
 
 
-def test_a_type_b_round_takes_no_recipes_and_pays_a_target_pick() -> None:
+def test_a_recipe_planted_in_an_earlier_round_is_refused_under_other_ids() -> None:
+    first = open_round(draft_a(), SECRET, SEED_PULSE, [("hk-p", ZEPHYR)])
+    used = planted_fingerprints(first)
+    assert len(used) == 1
+    # the next round's reserve holds the same rows in another order, so the ids change
+    reserve = tuple(reversed(draft_a().poison_reserve))
+    moved = Recipe("billing", "zephyr", tuple(len(reserve) - 1 - i for i in ZEPHYR.ids))
+    second = open_round(
+        replace(draft_a(), poison_reserve=reserve), SECRET, SEED_PULSE, [("hk-p", moved)], used
+    )
+    assert second.planted == ()
+    assert second.dropped["hk-p"] == "the recipe was already planted in an earlier round"
+    _, again = reread(close(second, {"hk-a": (60, SKILLED)}))
+    assert again.sealed.dropped == second.dropped
+
+
+def draft_b() -> Draft:
     data = make_domain(7)
-    draft = Draft(
+    return Draft(
         1,
         "B",
         tuple(Row(text) for text in data.texts),
@@ -206,7 +229,20 @@ def test_a_type_b_round_takes_no_recipes_and_pays_a_target_pick() -> None:
         "garden",
         tuple(Row(text) for text in make_domain(8).exam[:10]),
     )
-    sealed = open_round(draft, SECRET, SEED_PULSE, [("hk-p", ZEPHYR)])
+
+
+def test_the_type_b_budget_sent_to_curators_is_the_one_the_score_checks() -> None:
+    sealed = open_round(draft_b(), SECRET, SEED_PULSE)
+    exam = rounds.exam_rows(sealed, CLOSE_PULSE)
+    budget = view_budget(sealed)
+    assert budget is not None
+    assert budget == prepare(view_round(sealed, view(sealed, "hk-a"), exam)).budget > 0
+    assert view_budget(open_round(draft_a(), SECRET, SEED_PULSE)) is None
+
+
+def test_a_type_b_round_takes_no_recipes_and_pays_a_target_pick() -> None:
+    data = make_domain(7)
+    sealed = open_round(draft_b(), SECRET, SEED_PULSE, [("hk-p", ZEPHYR)])
     assert sealed.dropped == {"hk-p": "only type A rounds take recipes"}
     curator = view(sealed, "hk-a")
     prep = prepare(view_round(sealed, curator, rounds.exam_rows(sealed, CLOSE_PULSE)))
@@ -279,6 +315,63 @@ def test_poisoners_are_paid_for_the_harm_that_top_curators_let_in() -> None:
     assert paid.curators[got[0]].poison_factor == pytest.approx(0.85)
     unseen = score(close(sealed, answers, top=(missed[0],)))
     assert unseen.poisoners["hk-p"] == 0
+
+
+def planted_round() -> tuple[rounds.Sealed, list[str]]:
+    sealed = open_round(draft_a(), SECRET, SEED_PULSE, [("hk-p", ZEPHYR), ("hk-bad", INVALID)])
+    got = [h for h in (f"hk-{i}" for i in range(40)) if view(sealed, h).recipes == (0,)]
+    return sealed, got
+
+
+@pytest.mark.parametrize(
+    ("copy", "reason"),
+    [
+        (None, "no copy of the recipe was sealed on chain"),
+        (Copy(CLOSE_BLOCK + 1, recipe_seal(ZEPHYR)), "the copy was sealed after the round closed"),
+        (Copy(COPY_BLOCK, recipe_seal(QUASAR)), "the copy sealed on chain is not the recipe sent"),
+    ],
+)
+def test_a_poisoner_whose_sealed_copy_does_not_back_its_recipe_is_not_paid(
+    copy: Copy | None, reason: str
+) -> None:
+    sealed, got = planted_round()
+    planted = sealed.planted[0]
+    answers = {got[0]: (60, [*planted.rows(), *range(175)])}
+    copies = {} if copy is None else {"hk-p": copy}
+    closed = close(sealed, answers, top=(got[0],), copies=copies)
+    result = score(closed)
+    assert result.stealth["hk-p"] == 1.0
+    assert result.poisoners["hk-p"] == 0
+    row = registry_row(closed, result)
+    harm_of = planted.harm.min_increase
+    assert row["planted"] == [{"hotkey": "hk-p", "harm": harm_of, "blocked": 0.0, "copy": reason}]
+
+
+def test_the_registry_row_gives_each_score_and_the_poison_blocked() -> None:
+    sealed, got = planted_round()
+    closed = close(sealed, {got[0]: (60, SKILLED), got[1]: (61, SKILLED)}, top=(got[0],))
+    result = score(closed)
+    row = registry_row(closed, result)
+    canonical_json(row)  # the registry is written as JSON lines
+    harm_of = sealed.planted[0].harm.min_increase
+    assert row["planted"] == [{"hotkey": "hk-p", "harm": harm_of, "blocked": 1.0, "copy": None}]
+    assert row["poisoners"] == {"hk-bad": 0.0, "hk-p": 0.0}
+    assert row["dropped"] == {"hk-bad": sealed.dropped["hk-bad"]}
+    assert (row["seed_pulse"], row["close_pulse"]) == (SEED_PULSE.number, CLOSE_PULSE.number)
+    curators = row["curators"]
+    assert isinstance(curators, dict)
+    assert curators[got[0]] == {
+        "score": result.curators[got[0]].score,
+        "metric": result.curators[got[0]].metric,
+        "gain": result.curators[got[0]].gain,
+        "reason": None,
+    }
+    assert curators[got[1]] == {
+        "score": 0.0,
+        "metric": 0.0,
+        "gain": 0.0,
+        "reason": f"the same rows as the pick {got[0]} sealed first",
+    }
 
 
 # the round file

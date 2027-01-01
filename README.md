@@ -67,6 +67,7 @@ It works when the last four commands print no errors and pytest ends with `passe
 - Each poisoner gets its own 10,000 rows of the poison reserve. The full pool holds 7 such shares a round, so with more poisoners the round secret draws the 7 that get a task ([Run the subnet](docs/run-the-subnet.md)).
 - Every round today is synthetic. Curators see each label renamed (`class-0`, `class-1` and so on), but a type B task still names the SN13 community its exam comes from. A hotkey that also poisons gets poison tasks only in synthetic rounds, so once rounds with client data exist it could tell the two apart.
 - Operator commands: `python -m winnow.subnet.owner` sets up a subnet (two mechanisms, the emission split, collateral and identity), registers the miners and starts a local one. `python -m winnow.subnet.recompute` reads a round back from the chain for `judge.py`, and `scripts/` starts the local chain and the neurons. `configure` and `register` set up NetUID 831, and `recompute` read its three rounds back. On a local chain, `owner localnet` and the first two rounds ran before the chain, held to 1,200 MB, ran out of memory; [Run the subnet](docs/run-the-subnet.md) says how much it needs.
+- E16 checks the pick on a real language model, apart from the subnet. On the two closed type B rounds of NetUID 831, Pythia-14M fine-tuned on the skilled curator's pick reaches a lower exam loss than on a random pick with the same tokens: 4.371 against 4.489, and 4.471 against 4.588 ([E16](docs/e16-pythia.md)).
 - Not built yet: the CLI, the web page and the MCP server.
 - Every test runs on synthetic data. The thresholds were measured on public SN13 data, outside this repository.
 
@@ -83,6 +84,7 @@ It works when the last four commands print no errors and pytest ends with `passe
 - **[Bittensor SDK](https://pypi.org/project/bittensor/)**: chain reads, commitments and weights (the `subnet` extra).
 - **[FastAPI](https://fastapi.tiangolo.com/)**, **[Uvicorn](https://www.uvicorn.org/)** and **[HTTPX](https://www.python-httpx.org/)**: the miner's routes, the coordinator's round files and the signed calls between validator and miners (the `subnet` extra).
 - **[Docker](https://docs.docker.com/)**: runs the official local chain image, `ghcr.io/raofoundation/subtensor-localnet`.
+- **[Modal](https://modal.com)**, **[PyTorch](https://pytorch.org/)** and **[Transformers](https://huggingface.co/docs/transformers)**: E16 fine-tunes Pythia-14M on a T4 (the `e16` extra installs only the Modal client; torch runs in the container).
 - **[ShellCheck](https://www.shellcheck.net/)**: lints the shell scripts in CI.
 - **[Track 1 starter](https://github.com/abhirupinspace/Bittensor-Global-Hackathon-Track-1-Master-Repo)** (MIT): copied unchanged into `src/winnow/subnet/core/`: the miner base, the btauth/1 request signing and checks, the EMA score book and the SetWeights call.
 
@@ -92,6 +94,7 @@ src/winnow/hygiene/   canaries, near-duplicates, exam contamination and poison c
 src/winnow/subnet/    the validator, the reference miner, chain reads, operator commands and the SN13 data pool (subnet extra)
 src/winnow/subnet/core/  the Track 1 starter's code, unchanged (MIT)
 scripts/judge.py      the command that recomputes a receipt or a subnet round
+experiments/e16/      E16: Pythia-14M on Modal, curated pick against a random one (e16 extra)
 scripts/*.sh          start the local chain, run the miners and validators, and install them on a server
 deploy/               the nginx proxy, its connection cap and the systemd services for a server
 docs/                 guides
@@ -101,6 +104,7 @@ tests/                one test file per module, and the example rounds in tests/
 ## Read more
 
 - [Run the subnet](docs/run-the-subnet.md): on a local chain, on your own subnet on testnet, or 24/7 on an Ubuntu server.
+- [E16](docs/e16-pythia.md): Pythia-14M fine-tuned on a curated pick and on a random one of the same size, round by round, and how to reproduce it.
 
 ## License
 

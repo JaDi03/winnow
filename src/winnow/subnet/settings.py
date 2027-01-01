@@ -11,6 +11,9 @@ ROLES = ("coordinator", "independent")
 CURATOR_PROFILES = ("skilled", "baseline", "cheater")
 POISONER_PROFILES = ("poisoner", "invalid")
 PROFILES = CURATOR_PROFILES + POISONER_PROFILES
+# the version of the scoring code, sent with every weight set; raise it with the subnet's
+# weights_version when the scoring changes, so validators on older code are refused
+SPEC_VERSION = 1
 
 
 class SettingsError(ValueError):
@@ -25,6 +28,9 @@ def _env(name: str, default: str) -> str:
 @dataclass
 class WinnowSettings(Settings):
     """What the starter reads (network, netuid, wallet, port, EMA, power) and what Winnow adds."""
+
+    # the code's own version, never an environment variable
+    spec_version: int = SPEC_VERSION
 
     # validator: the coordinator builds rounds; an independent validator rescores them
     role: str = field(default_factory=lambda: _env("WINNOW_ROLE", "coordinator"))

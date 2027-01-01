@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from winnow.subnet.settings import SettingsError, load
+from winnow.subnet.settings import SPEC_VERSION, SettingsError, load
 
 
 def test_the_defaults_run_a_coordinator_every_150_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -35,6 +35,11 @@ def test_the_environment_sets_the_role_and_the_profile(monkeypatch: pytest.Monke
         "poisoner",
         831,
     )
+
+
+def test_weights_carry_the_version_of_the_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SPEC_VERSION", "0")
+    assert load().spec_version == SPEC_VERSION == 1
 
 
 @pytest.mark.parametrize(

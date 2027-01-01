@@ -312,7 +312,10 @@ def test_poisoners_are_paid_for_the_harm_that_top_curators_let_in() -> None:
     paid = score(close(sealed, answers, top=(got[0], got[1], missed[0])))
     assert paid.poisoners["hk-p"] == pytest.approx(planted.harm.min_increase * 0.5)
     assert paid.poisoners["hk-bad"] == 0
-    assert paid.curators[got[0]].poison_factor == pytest.approx(0.85)
+    poisoned = paid.curators[got[0]]
+    assert poisoned.harm_caused > 0
+    assert poisoned.debt == pytest.approx(0.3 * poisoned.harm_caused)
+    assert paid.curators[got[1]].debt == 0.0
     unseen = score(close(sealed, answers, top=(missed[0],)))
     assert unseen.poisoners["hk-p"] == 0
 

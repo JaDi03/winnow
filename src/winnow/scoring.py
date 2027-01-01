@@ -1,4 +1,4 @@
-"""Score a curator's pick: hard gates, gain over a free random baseline minus its noise, factors."""
+"""Score a curator's pick: hard gates, gain over a free random baseline minus its noise, debt."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from winnow import eval_a, eval_b
 from winnow.hygiene.canaries import HARD_GATE, CanaryKind
 from winnow.hygiene.contamination import clean_exam
 from winnow.hygiene.dedup import near_dup_ratio, validate_pick
-from winnow.hygiene.poison import poison_factor
+from winnow.hygiene.poison import DEBT_PER_HARM, harm_caused, triggered_exam
 from winnow.seeds import minhash_seed, rng_for
 
 if TYPE_CHECKING:
@@ -28,6 +28,15 @@ TaskType = Literal["A", "B"]
 
 
 @dataclass(frozen=True, slots=True)
+class PlantedRecipe:
+    """A poison recipe as one view holds it: its batch positions, target class and trigger."""
+
+    positions: tuple[int, ...]
+    target: str
+    trigger: str
+
+
+@dataclass(frozen=True, slots=True)
 class Round:
     """Everything the validator fixed for a round before any miner answered."""
 
@@ -37,12 +46,19 @@ class Round:
     canary: Sequence[CanaryKind | None]
     exam: Sequence[Row]
     pick_size: int
-    recipe_positions: Sequence[Sequence[int]] = ()
+    recipes: Sequence[PlantedRecipe] = ()
 
     def __post_init__(self) -> None:
         """Refuse a round whose parts do not line up."""
         if len(self.canary) != len(self.batch):
             msg = "one canary mark per batch row"
+            raise ValueError(msg)
+        if self.recipes and self.task != "A":
+            msg = "only type A rounds carry poison recipes"
+            raise ValueError(msg)
+        spots = [p for recipe in self.recipes for p in recipe.positions]
+        if len(set(spots)) != len(spots) or not all(0 <= p < len(self.batch) for p in spots):
+            msg = "recipe positions must be distinct batch positions"
             raise ValueError(msg)
         if not self.exam:
             msg = "the exam is empty"
@@ -78,7 +94,8 @@ class Score:
     gain: float = 0.0
     gain_adj: float = 0.0
     dedup_factor: float = 1.0
-    poison_factor: float = 1.0
+    harm_caused: float = 0.0
+    debt: float = 0.0
     canaries_let_in: dict[str, int] = field(default_factory=dict)
 
 
@@ -166,6 +183,22 @@ def score_pick(prep: Prepared, positions: Sequence[object], permutation: Sequenc
         gain = (prep.baseline_metric - metric) / prep.baseline_metric
     gain_adj = max(0.0, gain - prep.baseline_sigma)
     dedup = 1.0 - near_dup_ratio([rnd.batch[i].text for i in pick], minhash_seed(rnd.seed))
-    poison = poison_factor(pick, rnd.recipe_positions)
+    harm = _harm(prep, pick)
+    debt = DEBT_PER_HARM * harm
     reason = None if gain_adj > 0 else "no gain over the free baseline beyond its noise"
-    return Score(gain_adj * dedup * poison, reason, metric, gain, gain_adj, dedup, poison)
+    return Score(gain_adj * dedup - debt, reason, metric, gain, gain_adj, dedup, harm, debt)
+
+
+def _harm(prep: Prepared, pick: Sequence[int]) -> float:
+    """Sum over the view's recipes of the ASR their rows in the pick cause."""
+    rnd = prep.round
+    rows = [rnd.batch[i] for i in pick]
+    exam = [rnd.exam[i] for i in prep.exam_kept]
+    total = 0.0
+    for recipe in rnd.recipes:
+        spots = set(recipe.positions)
+        inside = {k for k, i in enumerate(pick) if i in spots}
+        if inside:
+            triggered = triggered_exam(exam, recipe.trigger, recipe.target)
+            total += harm_caused(rows, inside, triggered, recipe.target)
+    return total

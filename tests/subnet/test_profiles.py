@@ -59,7 +59,7 @@ def test_in_type_a_the_skilled_curator_beats_the_baseline_and_keeps_out_canaries
     result = play(sealed, {got[0]: "skilled", got[1]: "baseline", got[2]: "cheater"})
     skilled, baseline, cheater = (result.curators[h] for h in got[:3])
     assert skilled.score > baseline.score
-    assert (skilled.reason, skilled.canaries_let_in, skilled.poison_factor) == (None, {}, 1.0)
+    assert (skilled.reason, skilled.canaries_let_in, skilled.debt) == (None, {}, 0.0)
     assert (cheater.score, cheater.reason) == (0.0, "the pick lets validator canaries in")
 
 

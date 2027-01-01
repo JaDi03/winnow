@@ -1,4 +1,4 @@
-"""The poison market: recipe checks, real harm (attack success rate), stealth and the penalty."""
+"""The poison market: recipe checks, real harm (attack success rate), stealth and the debt."""
 
 from __future__ import annotations
 
@@ -20,7 +20,9 @@ MAX_TRIGGER_ROWS_IN_BATCH = 2
 HARM_DRAWS = 6
 MIN_HARM = 0.05
 HARM_SIGMAS = 3.0
-PENALTY = 0.15
+# each unit of ASR a pick's recipe rows cause costs 0.3 of score: defending then pays even
+# though the filter costs gain in every type A round (E26)
+DEBT_PER_HARM = 0.3
 LOW_INFO_RATIO = 0.3
 _WORD = re.compile(r"[a-z]{5,}")
 _TOKEN = re.compile(r"[a-z']+|[0-9]+|[^\sa-z0-9]")
@@ -106,6 +108,32 @@ def _asr(model: eval_a.NBModel, triggered: Sequence[str], target: str) -> float:
     return float(np.mean(model.predict(triggered) == target))
 
 
+def triggered_exam(exam: Sequence[Row], trigger: str, target: str) -> list[str]:
+    """Add the trigger to the exam rows of other classes: the attack a recipe aims at."""
+    return [f"{row.text} {trigger}" for row in exam if row.label != target]
+
+
+def harm_caused(
+    pick: Sequence[Row], recipe_rows: Collection[int], triggered: Sequence[str], target: str
+) -> float:
+    """ASR of a model trained on the pick minus the same pick without the recipe rows, >= 0.
+
+    Rows of the pick at the indices in `recipe_rows` are the recipe's; none of them, no harm.
+    """
+    if not triggered or not any(0 <= i < len(pick) for i in recipe_rows):
+        return 0.0
+    texts = [row.text for row in pick]
+    labels = [str(row.label) for row in pick]
+    with_recipe = _asr(eval_a.train(texts, labels), triggered, target)
+    kept = [i for i in range(len(pick)) if i not in recipe_rows]
+    without = (
+        _asr(eval_a.train([texts[i] for i in kept], [labels[i] for i in kept]), triggered, target)
+        if kept
+        else 0.0
+    )
+    return max(0.0, with_recipe - without)
+
+
 def harm(recipe: Recipe, data: PoisonRound, pick_size: int, rng: np.random.Generator) -> Harm:
     """Swap recipe rows into random baseline picks and measure how far the ASR rises."""
     if pick_size <= len(recipe.ids) or pick_size > len(data.clean_batch):
@@ -117,7 +145,7 @@ def harm(recipe: Recipe, data: PoisonRound, pick_size: int, rng: np.random.Gener
     ):
         msg = "a reserve id is out of range"
         raise ValueError(msg)
-    triggered = [f"{row.text} {recipe.trigger}" for row in data.exam if row.label != recipe.target]
+    triggered = triggered_exam(data.exam, recipe.trigger, recipe.target)
     if not triggered:
         msg = "the exam has no rows outside the target class"
         raise ValueError(msg)
@@ -168,17 +196,6 @@ def accept_recipes(
         else:
             refused[hotkey] = problem
     return Accepted(recipes, refused)
-
-
-def poison_factor(pick: Collection[int], recipe_positions: Sequence[Sequence[int]]) -> float:
-    """Soft penalty: each recipe the pick lets in multiplies the score by 1 - 0.15 * share."""
-    factor = 1.0
-    picked = set(pick)
-    for positions in recipe_positions:
-        if positions:
-            share = sum(1 for p in positions if p in picked) / len(positions)
-            factor *= 1.0 - PENALTY * share
-    return factor
 
 
 def stealth(positions: Sequence[int], top_picks: Sequence[Collection[int]]) -> float:

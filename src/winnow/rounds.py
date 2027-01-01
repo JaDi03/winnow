@@ -29,7 +29,7 @@ from winnow.hygiene.poison import (
     stealth,
 )
 from winnow.receipt import ReceiptError, json_field, json_rows
-from winnow.scoring import Round, Score, prepare, score_pick
+from winnow.scoring import PlantedRecipe, Round, Score, prepare, score_pick
 from winnow.seeds import PULSE_BYTES, derive_seed, exam_draw, miner_permutation, rng_for
 
 if TYPE_CHECKING:
@@ -40,7 +40,7 @@ if TYPE_CHECKING:
     from winnow.canonical import JSONValue
     from winnow.scoring import Prepared, TaskType
 
-FORMAT = "winnow-subnet-round/2"
+FORMAT = "winnow-subnet-round/3"
 CHAIN_FORMAT = "winnow-subnet-chain/2"
 # the chain takes at most 1,024 encrypted bytes per sealed field, and timelock encryption adds
 # 254: a bitmap of 770 bytes, 6,160 positions
@@ -472,11 +472,14 @@ def view_budget(sealed: Sealed) -> int | None:
 
 def view_round(sealed: Sealed, curator: View, exam: Sequence[Row]) -> Round:
     """Return the evaluator's round for one view, its recipes at their positions in the view."""
-    spans: list[list[int]] = []
+    spans: list[PlantedRecipe] = []
     offset = sealed.shared
     for j in curator.recipes:
-        size = len(sealed.planted[j].recipe.ids)
-        spans.append(list(range(offset, offset + size)))
+        recipe = sealed.planted[j].recipe
+        size = len(recipe.ids)
+        spans.append(
+            PlantedRecipe(tuple(range(offset, offset + size)), recipe.target, recipe.trigger)
+        )
         offset += size
     return Round(
         sealed.draft.task,

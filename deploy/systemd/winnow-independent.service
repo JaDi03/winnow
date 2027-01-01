@@ -1,0 +1,21 @@
+# A validator that checks every round the coordinator publishes.
+# scripts/install-server.sh fills in the @...@ values and copies it to /etc/systemd/system.
+[Unit]
+Description=Winnow independent validator
+PartOf=winnow.target
+Wants=network-online.target
+After=network-online.target
+# never give up: a chain or network outage must not leave the service stopped
+StartLimitIntervalSec=0
+
+[Service]
+User=@USER@
+WorkingDirectory=@REPO@
+Environment=PATH=@PATH@
+ExecStart=@REPO@/scripts/run.sh .env independent
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+# it rescores each round without the pool; not measured on testnet yet
+MemoryMax=2G

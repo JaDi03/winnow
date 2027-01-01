@@ -1,0 +1,26 @@
+#!/usr/sbin/nft -f
+# At most 32 open TCP connections from one address to Winnow's public ports (8090 to 8095).
+# nginx cannot count a connection before its request header arrives, so without this one
+# address could use up every connection nginx has and lock the coordinator out.
+# winnow-firewall.service loads it at boot; scripts/install-server.sh copies it to
+# /etc/winnow/winnow.nft. It lives in its own table and leaves every other rule alone.
+# The server's own addresses skip the cap, as in deploy/nginx/winnow.conf; install-server.sh
+# writes them to /etc/winnow/self.nft.
+
+include "/etc/winnow/self.nft"
+
+table ip winnow {}
+delete table ip winnow
+
+table ip winnow {
+    set per_address {
+        type ipv4_addr
+        size 65535
+        flags dynamic
+    }
+
+    chain input {
+        type filter hook input priority filter; policy accept;
+        tcp dport 8090-8095 ip saddr != $WINNOW_SELF ct state new add @per_address { ip saddr ct count over 32 } reject with tcp reset
+    }
+}

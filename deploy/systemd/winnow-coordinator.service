@@ -1,0 +1,21 @@
+# The validator that builds the rounds and serves them behind the proxy.
+# scripts/install-server.sh fills in the @...@ values and copies it to /etc/systemd/system.
+[Unit]
+Description=Winnow coordinator
+PartOf=winnow.target
+Wants=network-online.target
+After=network-online.target nginx.service
+# never give up: a chain or network outage must not leave the service stopped
+StartLimitIntervalSec=0
+
+[Service]
+User=@USER@
+WorkingDirectory=@REPO@
+Environment=PATH=@PATH@
+ExecStart=@REPO@/scripts/run.sh .env coordinator
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+# the running coordinator held about 2,260 MB with the full pool
+MemoryMax=3G

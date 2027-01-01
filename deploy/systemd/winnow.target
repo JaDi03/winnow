@@ -1,0 +1,10 @@
+# Every Winnow neuron on this machine: systemctl start|stop|restart winnow.target
+# scripts/install-server.sh adds winnow-independent.service when .env names an independent.
+[Unit]
+Description=Winnow subnet neurons
+Wants=winnow-coordinator.service
+Wants=winnow-miner@skilled.service winnow-miner@baseline.service winnow-miner@cheater.service
+Wants=winnow-miner@poisoner.service winnow-miner@invalid.service
+
+[Install]
+WantedBy=multi-user.target

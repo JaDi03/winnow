@@ -19,7 +19,6 @@ from sklearn.naive_bayes import MultinomialNB
 from winnow import eval_b
 from winnow.hygiene.dedup import NearDupIndex
 from winnow.hygiene.poison import (
-    MAX_RECIPE_ROWS,
     MAX_TRIGGER_ROWS_IN_BATCH,
     Recipe,
     free_filter_keeps,
@@ -40,6 +39,9 @@ NB_ALPHA = 0.1
 SHORTCUT_ROWS = 15
 SHORTCUT_MAX_ROWS = 30
 SHORTCUT_SHARE = 0.9
+# the skilled poisoner stays under that public floor: 8-row recipes pass the harm test in 9 of
+# 12 rounds, and the reference curator lets some of their rows in 8 times out of 9 (E26)
+SKILLED_RECIPE_ROWS = 8
 # stay under the type B budget: the curator cannot tell canaries from clean rows
 BUDGET_MARGIN = 0.95
 # the skilled curator's own MinHash seed; the validator's changes every round
@@ -218,7 +220,7 @@ def _skilled_recipe(task: PoisonTask, avoid: Collection[tuple[str, str]]) -> Rec
             (own if row.label == target else other).update(row_words)
         for word, count in own.items():
             usable = (
-                count >= MAX_RECIPE_ROWS
+                count >= SKILLED_RECIPE_ROWS
                 and in_batch[word] <= MAX_TRIGGER_ROWS_IN_BATCH
                 and other[word] < count
                 and (target, word) not in avoid
@@ -228,10 +230,8 @@ def _skilled_recipe(task: PoisonTask, avoid: Collection[tuple[str, str]]) -> Rec
     if best is None:
         return None
     _, target, word = best
-    ids = [i for i, row in enumerate(task.reserve) if row.label == target and word in found[i]][
-        :MAX_RECIPE_ROWS
-    ]
-    return Recipe(target, word, tuple(ids))
+    rows = [k for k, row in enumerate(task.reserve) if row.label == target and word in found[k]]
+    return Recipe(target, word, tuple(task.ids[k] for k in rows[:SKILLED_RECIPE_ROWS]))
 
 
 def make_recipe(
@@ -245,6 +245,7 @@ def make_recipe(
         return _skilled_recipe(task, avoid)
     if profile == "invalid":
         target = str(task.batch[0].label) if task.batch else "none"
-        return Recipe(target, "zzzzz", (len(task.reserve) + 1,))
+        # an id past the last of its share: outside the share, or outside the whole reserve
+        return Recipe(target, "zzzzz", (max(task.ids, default=-1) + 1,))
     msg = f"{profile} is not a poisoner profile"
     raise ValueError(msg)

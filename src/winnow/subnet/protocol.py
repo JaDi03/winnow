@@ -1,7 +1,8 @@
 """What the validator sends each miner over btauth/1, and what comes back.
 
 A curator gets its own permuted view and seals its answer on chain; the HTTP reply is only a
-receipt. A poisoner gets the labeled batch and the poison reserve and replies with a recipe.
+receipt. A poisoner gets the labeled batch and its own share of the poison reserve, and
+replies with a recipe.
 Rows carry their text, and in type A a label, nothing else: canaries have no source, so a
 source field would point at them. A curator's labels are renamed class-0, class-1 and so on;
 a poisoner gets the real ones, because only synthetic rounds take poison.
@@ -167,39 +168,57 @@ def curate_task(sealed: Sealed, curator: View, reveal_round: int) -> CurateTask:
 
 @dataclass(frozen=True, slots=True)
 class PoisonTask:
-    """What a poisoner needs for a type A round: the labeled batch and the poison reserve."""
+    """What a poisoner needs for a type A round: the labeled batch and its share of the reserve.
+
+    `ids` are the reserve ids of the `reserve` rows, the ids a recipe names.
+    """
 
     reveal_round: int
     batch: tuple[Row, ...]
     reserve: tuple[Row, ...]
+    ids: tuple[int, ...]
+
+    def __post_init__(self) -> None:
+        """Refuse a share whose rows and ids do not line up."""
+        if len(self.ids) != len(self.reserve) or len(set(self.ids)) != len(self.ids):
+            msg = "'ids' needs one distinct reserve id per reserve row"
+            raise ProtocolError(msg)
 
     def record(self) -> dict[str, JSONValue]:
         """Return the task as the validator posts it."""
+        ids: list[JSONValue] = [*self.ids]
         return {
             "reveal_round": self.reveal_round,
             "batch": _rows_out(self.batch, labeled=True),
             "reserve": _rows_out(self.reserve, labeled=True),
+            "ids": ids,
         }
 
     @classmethod
     def read(cls, obj: dict[str, JSONValue]) -> PoisonTask:
         """Read a task as a poisoner receives it."""
+        ids = json_field(obj, "ids", list)
+        if not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in ids):
+            msg = "'ids' must be reserve ids"
+            raise ProtocolError(msg)
         return cls(
             _count(obj, "reveal_round"),
             _rows_in(obj, "batch", labeled=True),
             _rows_in(obj, "reserve", labeled=True),
+            tuple(cast("list[int]", ids)),
         )
 
 
-def poison_task(draft: Draft, reveal_round: int) -> PoisonTask:
-    """Build the task every poisoner of a type A round receives, before the seed is known."""
+def poison_task(draft: Draft, reveal_round: int, share: Sequence[int]) -> PoisonTask:
+    """Build one poisoner's task for a type A round, before the seed is known."""
     if draft.task != "A":
         msg = "only type A rounds take recipes"
         raise ProtocolError(msg)
     return PoisonTask(
         reveal_round,
         _bare(draft.batch, labeled=True),
-        _bare(draft.poison_reserve, labeled=True),
+        _bare([draft.poison_reserve[i] for i in share], labeled=True),
+        tuple(share),
     )
 
 

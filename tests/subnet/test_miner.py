@@ -9,7 +9,7 @@ import pytest
 
 pytest.importorskip("bittensor")
 
-from conftest import ROUND_SECRET, SEED_PULSE, ZEPHYR, draft_a
+from conftest import ROUND_SECRET, SEED_PULSE, ZEPHYR, draft_a, whole_reserve
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.testclient import TestClient
 
@@ -120,7 +120,7 @@ def test_the_same_task_again_gets_the_first_reply_and_seals_nothing(tmp_path: Pa
     first = http.post("/curate", json=task, headers=SIGNED).json()
     assert http.post("/curate", json=task, headers=SIGNED).json() == first
     assert len(chain.seals) == 1
-    poison = poison_task(draft_a(), REVEAL_ROUND).record()
+    poison = poison_task(draft_a(), REVEAL_ROUND, whole_reserve(draft_a())).record()
     poisoner = client_for("poisoner", tmp_path, chain)
     recipe = poisoner.post("/poison", json=poison, headers=SIGNED).json()
     assert poisoner.post("/poison", json=poison, headers=SIGNED).json() == recipe
@@ -201,7 +201,7 @@ def test_a_curator_seals_its_pick_as_a_bitmap_of_its_view(tmp_path: Path) -> Non
 
 def test_a_poisoner_replies_with_a_new_recipe_each_round_and_seals_its_hash(tmp_path: Path) -> None:
     chain = FakeChain()
-    task = poison_task(draft_a(), REVEAL_ROUND).record()
+    task = poison_task(draft_a(), REVEAL_ROUND, whole_reserve(draft_a())).record()
     http = client_for("poisoner", tmp_path, chain)
     first = read_poison_reply(http.post("/poison", json=task, headers=SIGNED).json())
     assert first is not None

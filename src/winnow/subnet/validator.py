@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import math
@@ -32,6 +33,7 @@ from winnow.rounds import (
     make_header,
     named_hotkeys,
     open_round,
+    poison_shares,
     published,
     read_header,
     read_place,
@@ -327,10 +329,12 @@ class Coordinator:
         header_block = await self.chain.commit_plain(self.wallet, self.netuid, payload)
         reveal_round = await self.chain.reveal_round_after(self.round_blocks)
         miners = await self.network.miners()
-        sent = await self._recipes(draft, reveal_round, miners)
+        sent, poisoners = await self._recipes(draft, secret, reveal_round, miners)
         seed = await self._seed(header_block)
         used = frozenset(self.book.used)
-        sealed = await asyncio.to_thread(open_round, draft, secret, seed, sent, used)
+        sealed = await asyncio.to_thread(
+            functools.partial(open_round, poisoners=poisoners), draft, secret, seed, sent, used
+        )
         neurons = await self.network.neurons()
         out = self.book.excluded[CURATORS]
         chosen = {m.hotkey: m for m in miners if m.curate and m.hotkey not in out}
@@ -355,15 +359,23 @@ class Coordinator:
         return result
 
     async def _recipes(
-        self, draft: Draft, reveal_round: int, miners: list[Miner]
-    ) -> list[tuple[str, Recipe]]:
+        self, draft: Draft, secret: bytes, reveal_round: int, miners: list[Miner]
+    ) -> tuple[list[tuple[str, Recipe]], tuple[str, ...]]:
+        """Send each poisoner its share of the reserve; return the recipes and who got a task."""
         if draft.task != "A":
-            return []
-        task = poison_task(draft, reveal_round)
+            return [], ()
         out = self.book.excluded[POISONERS]
-        poisoners = [m for m in miners if m.poison and m.hotkey not in out]
-        found = await asyncio.gather(*(self.network.poison(m, task) for m in poisoners))
-        return [(m.hotkey, r) for m, r in zip(poisoners, found, strict=True) if r is not None]
+        able = {m.hotkey: m for m in miners if m.poison and m.hotkey not in out}
+        shares = poison_shares(draft, secret, able)
+        poisoners = [able[hotkey] for hotkey in sorted(shares)]
+        found = await asyncio.gather(
+            *(
+                self.network.poison(m, poison_task(draft, reveal_round, shares[m.hotkey]))
+                for m in poisoners
+            )
+        )
+        sent = [(m.hotkey, r) for m, r in zip(poisoners, found, strict=True) if r is not None]
+        return sent, tuple(sorted(shares))
 
     async def _seed(self, header_block: int) -> Pulse:
         head = await self.chain.head()
@@ -604,7 +616,6 @@ class LiveNetwork:
         self.client, self.wallet, self.settings, self.http = client, wallet, settings, http
         self.hotkey: str = wallet.hotkey.ss58_address
         self._neurons: dict[str, MetagraphNeuron] = {}
-        self._poison_body: tuple[PoisonTask, bytes] | None = None
 
     async def metagraph(self) -> Metagraph:
         """Read the subnet's metagraph."""
@@ -701,10 +712,7 @@ class LiveNetwork:
         """Send the poison task and read the recipe back."""
         from winnow.subnet.protocol import POISON_PATH, read_poison_reply  # noqa: PLC0415
 
-        # every poisoner of a round gets the same task, encoded once
-        if self._poison_body is None or self._poison_body[0] is not task:
-            self._poison_body = (task, encode(task.record()))
-        data = await self._post(miner, POISON_PATH, self._poison_body[1])
+        data = await self._post(miner, POISON_PATH, encode(task.record()))
         if data is None:
             return None
         try:

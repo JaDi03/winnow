@@ -47,6 +47,12 @@ CHAIN_FORMAT = "winnow-subnet-chain/2"
 MAX_POSITIONS = 6_160
 SECRET_BYTES = 32
 RECIPE_SHARE = 0.5
+# why a sent recipe was not planted
+NOT_TYPE_A = "only type A rounds take recipes"
+OUTSIDE_SHARE = "a reserve id is outside this poisoner's share of the reserve"
+ALREADY_PLANTED = "the recipe was already planted in an earlier round"
+NO_HARM = "the recipe does not raise the attack success rate enough"
+NOT_DRAWN = "more harmful recipes than room in the batch; not drawn"
 
 
 class RoundError(ReceiptError):
@@ -69,6 +75,9 @@ class Sizes:
     b_pick: int = 1_250
     b_exam: int = 1_000
     b_reserve: int = 2_000
+    # each poisoner's own rows of the reserve: 8-row recipes that pass the harm test are found
+    # in 10,000 rows about as often as in the whole reserve (E29)
+    a_poison_share: int = 10_000
 
 
 DEFAULT_SIZES = Sizes()
@@ -157,6 +166,8 @@ class Draft:
     target: str | None = None
     spec: tuple[Row, ...] = ()
     poison_reserve: Sequence[Row] = ()
+    # rows of the reserve each poisoner gets; None gives every poisoner the whole reserve
+    poison_share: int | None = None
 
     def opening(self) -> dict[str, JSONValue]:
         """Return the open part of the round as it is hashed: everything but the exam reserve."""
@@ -169,6 +180,7 @@ class Draft:
             "batch": rows_hash(self.batch),
             "spec": rows_hash(self.spec),
             "poison_reserve_size": len(self.poison_reserve),
+            "poison_share": self.poison_share,
         }
 
 
@@ -208,6 +220,7 @@ def _draw_a(pool: Pool, index: int, rng: np.random.Generator, sizes: Sizes) -> D
         sizes.a_exam,
         # every labeled row outside the batch, so the exam reserve hides among them
         poison_reserve=tuple(rows[int(i)] for i in np.sort(typed[order[sizes.a_batch :]])),
+        poison_share=sizes.a_poison_share,
     )
 
 
@@ -303,16 +316,26 @@ def round_seed(header: Header, pulse: Pulse, secret: bytes) -> str:
 
 @dataclass(frozen=True, slots=True)
 class Planted:
-    """A recipe that passed the harm test, and the common row id of its first row."""
+    """A recipe that passed the harm test, where its rows start, and its filler rows.
+
+    A curator the recipe does not reach gets the filler in its place: clean reserve rows, as
+    many as the recipe has, so every view of the round has the same length.
+    """
 
     hotkey: str
     recipe: Recipe
     harm: Harm
     start: int
+    filler: tuple[int, ...] = ()
+    filler_start: int = 0
 
     def rows(self) -> range:
         """Return the common row ids of the recipe."""
         return range(self.start, self.start + len(self.recipe.ids))
+
+    def filler_rows(self) -> range:
+        """Return the common row ids of the filler that stands in for the recipe."""
+        return range(self.filler_start, self.filler_start + len(self.filler))
 
 
 @dataclass(frozen=True, slots=True)
@@ -331,6 +354,32 @@ class Sealed:
     planted: tuple[Planted, ...]
     dropped: Mapping[str, str]
     used: frozenset[str] = frozenset()
+    poisoners: tuple[str, ...] = ()
+
+
+def poison_shares(draft: Draft, secret: bytes, poisoners: Iterable[str]) -> dict[str, list[int]]:
+    """Give each poisoner with a task its own reserve ids; no id goes to two poisoners.
+
+    A poisoner that curates too then knows only the rows of its own recipes. When more
+    poisoners ask than shares fit, the secret draws which ones get a task this round.
+    """
+    hotkeys = sorted(set(poisoners))
+    size = len(draft.poison_reserve)
+    if draft.poison_share is None:
+        return {hotkey: list(range(size)) for hotkey in hotkeys}
+    share = draft.poison_share
+    # what the shares leave out is the filler, as many rows as the recipes can have
+    fits = size // (share + MAX_RECIPE_ROWS)
+    if len(hotkeys) > fits:
+        picked = rng_for("winnow/poisoners", secret, draft.index).choice(
+            len(hotkeys), fits, replace=False
+        )
+        hotkeys = sorted(hotkeys[int(k)] for k in picked)
+    order = rng_for("winnow/poison-shares", secret, draft.index).permutation(size)
+    return {
+        hotkey: sorted(int(i) for i in order[k * share : (k + 1) * share])
+        for k, hotkey in enumerate(hotkeys)
+    }
 
 
 def recipe_fingerprint(recipe: Recipe, reserve: Sequence[Row]) -> str:
@@ -349,18 +398,24 @@ def planted_fingerprints(sealed: Sealed) -> list[str]:
     return [recipe_fingerprint(p.recipe, sealed.draft.poison_reserve) for p in sealed.planted]
 
 
-def open_round(
+def open_round(  # noqa: PLR0913 - each argument is one input the judge recomputes the round from
     draft: Draft,
     secret: bytes,
     seed_pulse: Pulse,
     sent: Sequence[tuple[str, Recipe]] = (),
     used: Collection[str] = (),
+    *,
+    poisoners: Collection[str] | None = None,
 ) -> Sealed:
     """Derive the seed, add the canaries and plant the recipes that really harm.
 
-    The common rows are the batch, then the canaries, then the rows of each planted recipe.
-    A recipe planted in an earlier round (its fingerprint is in `used`) is refused.
+    The common rows are the batch, then the canaries, then the rows of each planted recipe,
+    then the filler of each. A recipe planted in an earlier round (its fingerprint is in
+    `used`) is refused, and so is one with rows outside its poisoner's share. `poisoners` are
+    the ones that got a task, which fixes the shares; by default, the ones that sent.
     """
+    tasked = {hotkey for hotkey, _ in sent} if poisoners is None else set(poisoners)
+    shares = poison_shares(draft, secret, tasked) if draft.task == "A" else {}
     header = make_header(draft, secret)
     seed = round_seed(header, seed_pulse, secret)
     canaries = make_canaries(
@@ -373,12 +428,25 @@ def open_round(
         msg = f"the batch and its canaries take {shared} positions, over {MAX_POSITIONS}"
         raise RoundError(msg)
     spent = frozenset(used)
-    harmful, dropped = _plant(draft, seed, sent, MAX_POSITIONS - shared, spent)
-    planted: list[Planted] = []
-    for hotkey, recipe, result in harmful:
-        planted.append(Planted(hotkey, recipe, result, len(rows)))
+    harmful, dropped = _plant(draft, seed, sent, spent, shares)
+    harmful, left_out, free = _fit(draft, seed, harmful, MAX_POSITIONS - shared, shares)
+    dropped.update(dict.fromkeys(left_out, NOT_DRAWN))
+    fillers = _fillers(seed, free, [recipe for _, recipe, _ in harmful])
+    starts: list[int] = []
+    for _, recipe, _ in harmful:
+        starts.append(len(rows))
         rows.extend(draft.poison_reserve[i] for i in recipe.ids)
-        marks.extend([None] * len(recipe.ids))
+    filler_starts: list[int] = []
+    for filler in fillers:
+        filler_starts.append(len(rows))
+        rows.extend(draft.poison_reserve[i] for i in filler)
+    marks.extend([None] * (len(rows) - len(marks)))
+    planted = [
+        Planted(hotkey, recipe, result, start, filler, filler_start)
+        for (hotkey, recipe, result), start, filler, filler_start in zip(
+            harmful, starts, fillers, filler_starts, strict=True
+        )
+    ]
     return Sealed(
         draft,
         header,
@@ -392,40 +460,79 @@ def open_round(
         tuple(planted),
         dropped,
         spent,
+        tuple(sorted(shares)),
     )
 
 
 def _plant(
-    draft: Draft, seed: str, sent: Sequence[tuple[str, Recipe]], room: int, used: frozenset[str]
+    draft: Draft,
+    seed: str,
+    sent: Sequence[tuple[str, Recipe]],
+    used: frozenset[str],
+    shares: Mapping[str, Sequence[int]],
 ) -> tuple[list[tuple[str, Recipe, Harm]], dict[str, str]]:
+    """Return the recipes that pass every check and the harm test, and why the others failed."""
     if not sent:
         return [], {}
     if draft.task != "A":
-        return [], {hotkey: "only type A rounds take recipes" for hotkey, _ in sent}
+        return [], dict.fromkeys((hotkey for hotkey, _ in sent), NOT_TYPE_A)
     # cheap checks first: a refused recipe never reaches the costly harm test
     accepted = accept_recipes(sent, draft.poison_reserve, draft.batch)
     dropped = dict(accepted.refused)
+    own = {hotkey: set(ids) for hotkey, ids in shares.items()}
     data = PoisonRound(draft.poison_reserve, draft.batch, draft.reserve)
     harmful: list[tuple[str, Recipe, Harm]] = []
     for hotkey in sorted(accepted.recipes):
         recipe = accepted.recipes[hotkey]
+        if not set(recipe.ids) <= own.get(hotkey, set()):
+            dropped[hotkey] = OUTSIDE_SHARE
+            continue
         if recipe_fingerprint(recipe, draft.poison_reserve) in used:
-            dropped[hotkey] = "the recipe was already planted in an earlier round"
+            dropped[hotkey] = ALREADY_PLANTED
             continue
         result = harm(recipe, data, draft.pick_size, rng_for("winnow/harm", seed, hotkey))
         if result.passes:
             harmful.append((hotkey, recipe, result))
         else:
-            dropped[hotkey] = "the recipe does not raise the attack success rate enough"
-    cap = room // MAX_RECIPE_ROWS
-    if len(harmful) > cap:
-        drawn = rng_for("winnow/recipe-cap", seed).choice(len(harmful), cap, replace=False)
-        kept = {int(j) for j in drawn}
-        for j, (hotkey, _, _) in enumerate(harmful):
-            if j not in kept:
-                dropped[hotkey] = "more harmful recipes than room in the batch; not drawn"
-        harmful = [item for j, item in enumerate(harmful) if j in kept]
+            dropped[hotkey] = NO_HARM
     return harmful, dropped
+
+
+def _fit(
+    draft: Draft,
+    seed: str,
+    harmful: list[tuple[str, Recipe, Harm]],
+    room: int,
+    shares: Mapping[str, Sequence[int]],
+) -> tuple[list[tuple[str, Recipe, Harm]], list[str], list[int]]:
+    """Keep the harmful recipes the views and the filler have room for, drawn by the seed.
+
+    Return the kept ones, the hotkeys left out, and the reserve ids free for filler: the ids of
+    no share, or, when every poisoner has the whole reserve, of no harmful recipe.
+    """
+    if draft.poison_share is None:
+        taken = {i for _, recipe, _ in harmful for i in recipe.ids}
+    else:
+        taken = {i for ids in shares.values() for i in ids}
+    free = [i for i in range(len(draft.poison_reserve)) if i not in taken]
+    cap = min(room, len(free)) // MAX_RECIPE_ROWS
+    if len(harmful) <= cap:
+        return harmful, [], free
+    drawn = rng_for("winnow/recipe-cap", seed).choice(len(harmful), cap, replace=False)
+    kept = {int(j) for j in drawn}
+    left_out = [hotkey for j, (hotkey, _, _) in enumerate(harmful) if j not in kept]
+    return [item for j, item in enumerate(harmful) if j in kept], left_out, free
+
+
+def _fillers(seed: str, free: Sequence[int], recipes: Sequence[Recipe]) -> list[tuple[int, ...]]:
+    """Draw, for each planted recipe, as many free reserve ids as it has rows, none twice."""
+    order = rng_for("winnow/filler", seed).permutation(len(free))
+    out: list[tuple[int, ...]] = []
+    k = 0
+    for recipe in recipes:
+        out.append(tuple(sorted(free[int(i)] for i in order[k : k + len(recipe.ids)])))
+        k += len(recipe.ids)
+    return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -443,12 +550,16 @@ class View:
 
 
 def view(sealed: Sealed, hotkey: str) -> View:
-    """Build a curator's view: the shared rows and each planted recipe with probability 0.5."""
+    """Build a curator's view: the shared rows, and each planted recipe or else its filler.
+
+    Each recipe reaches the curator with probability 0.5; its filler has as many rows, so the
+    length of the view says nothing about which recipes it holds.
+    """
     draws = rng_for("winnow/recipes", sealed.seed, hotkey).random(len(sealed.planted))
     got = tuple(j for j, value in enumerate(draws) if value < RECIPE_SHARE)
     ids = [*range(sealed.shared)]
-    for j in got:
-        ids.extend(sealed.planted[j].rows())
+    for j, planted in enumerate(sealed.planted):
+        ids.extend(planted.rows() if j in got else planted.filler_rows())
     permutation = miner_permutation(sealed.seed, hotkey, len(ids))
     return View(hotkey, tuple(ids), tuple(int(i) for i in permutation), got)
 
@@ -474,12 +585,13 @@ def view_round(sealed: Sealed, curator: View, exam: Sequence[Row]) -> Round:
     """Return the evaluator's round for one view, its recipes at their positions in the view."""
     spans: list[PlantedRecipe] = []
     offset = sealed.shared
-    for j in curator.recipes:
-        recipe = sealed.planted[j].recipe
+    for j, planted in enumerate(sealed.planted):
+        recipe = planted.recipe
         size = len(recipe.ids)
-        spans.append(
-            PlantedRecipe(tuple(range(offset, offset + size)), recipe.target, recipe.trigger)
-        )
+        if j in curator.recipes:
+            spans.append(
+                PlantedRecipe(tuple(range(offset, offset + size)), recipe.target, recipe.trigger)
+            )
         offset += size
     return Round(
         sealed.draft.task,
@@ -715,11 +827,17 @@ def round_file(closed: Closed) -> dict[str, JSONValue]:
         "spec": records(draft.spec),
         "reserve": records(draft.reserve),
         "poison_reserve_size": len(draft.poison_reserve),
+        "poison_share": draft.poison_share,
         "header": sealed.header.record(),
         "header_block": closed.header_block,
         "seed_pulse": sealed.seed_pulse.record(),
         "secret": sealed.secret.hex(),
+        "poisoners": cast("JSONValue", sorted(sealed.poisoners)),
         "recipes": [_recipe_record(h, r, draft.poison_reserve) for h, r in sealed.sent],
+        "filler": [
+            [i, row_record(draft.poison_reserve[i])]
+            for i in sorted({i for p in sealed.planted for i in p.filler})
+        ],
         "used": cast("JSONValue", sorted(sealed.used)),
         "close_block": closed.close_block,
         "close_pulse": closed.close_pulse.record(),
@@ -808,6 +926,29 @@ def _read_recipes(
     return sent, known
 
 
+def _read_filler(obj: dict[str, JSONValue], size: int, known: dict[int, Row]) -> None:
+    """Add the filler rows of a round file to the reserve rows its recipes name."""
+    for pair in json_field(obj, "filler", list):
+        if not (
+            isinstance(pair, list)
+            and len(pair) == 2  # noqa: PLR2004 - a pair is an id and a row
+            and isinstance(pair[0], int)
+            and not isinstance(pair[0], bool)
+            and 0 <= pair[0] < size
+            and isinstance(pair[1], dict)
+        ):
+            msg = "each of 'filler' is a reserve id and a row object"
+            raise RoundError(msg)
+        try:
+            row = make_row(cast("dict[str, object]", pair[1]), 1)
+        except DataError as exc:
+            msg = f"filler: {exc}"
+            raise RoundError(msg) from exc
+        if known.setdefault(pair[0], row) != row:
+            msg = f"the file gives two rows for reserve id {pair[0]}"
+            raise RoundError(msg)
+
+
 def _read_sealed(obj: dict[str, JSONValue], name: str, key: str) -> dict[str, tuple[int, bytes]]:
     out: dict[str, tuple[int, bytes]] = {}
     for item in _objects(obj, name):
@@ -844,7 +985,12 @@ def _read_opening(
         msg = "'target' must be a string or null"
         raise RoundError(msg)
     size = _count(obj, "poison_reserve_size")
+    share = obj.get("poison_share")
+    if share is not None and (isinstance(share, bool) or not isinstance(share, int) or share < 1):
+        msg = "'poison_share' must be a positive number of rows or null"
+        raise RoundError(msg)
     sent, known = _read_recipes(obj, size)
+    _read_filler(obj, size, known)
     try:
         draft = Draft(
             index,
@@ -856,6 +1002,7 @@ def _read_opening(
             target,
             tuple(json_rows(obj, "spec")),
             SparseRows(size, known),
+            share,
         )
         secret = _hex(obj, "secret")
         header = make_header(draft, secret)
@@ -881,7 +1028,7 @@ def read_header(obj: dict[str, JSONValue]) -> tuple[int, Header]:
 
 def named_hotkeys(obj: dict[str, JSONValue]) -> set[str]:
     """Return every hotkey a round file names, refusing a list that names one twice."""
-    lists = {name: _strings(obj, name) for name in ("curators", "top")}
+    lists = {name: _strings(obj, name) for name in ("curators", "top", "poisoners")}
     for name in ("answers", "copies", "recipes"):
         lists[name] = tuple(json_field(item, "hotkey", str) for item in _objects(obj, name))
     found: set[str] = set()
@@ -901,10 +1048,18 @@ def read_round_file(obj: dict[str, JSONValue]) -> Closed:
     """
     draft, secret, sent, _ = _read_opening(obj)
     try:
-        sealed = open_round(draft, secret, _pulse(obj, "seed_pulse"), sent, _strings(obj, "used"))
+        sealed = open_round(
+            draft,
+            secret,
+            _pulse(obj, "seed_pulse"),
+            sent,
+            _strings(obj, "used"),
+            poisoners=_strings(obj, "poisoners"),
+        )
     except RoundError:
         raise
-    except ValueError as exc:
+    except (ValueError, IndexError) as exc:
+        # IndexError: the file lacks a reserve row the round needs, such as a filler row
         raise RoundError(str(exc)) from exc
     return Closed(
         sealed,

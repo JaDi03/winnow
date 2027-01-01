@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -13,11 +14,21 @@ from conftest import (
     ZEPHYR,
     draft_a,
     make_domain,
+    whole_reserve,
 )
 
 from winnow.data import Row
-from winnow.rounds import Answer, Closed, Draft, open_round, score, to_bitmap, view
-from winnow.subnet.profiles import curate, make_recipe
+from winnow.rounds import (
+    Answer,
+    Closed,
+    Draft,
+    open_round,
+    poison_shares,
+    score,
+    to_bitmap,
+    view,
+)
+from winnow.subnet.profiles import SKILLED_RECIPE_ROWS, curate, make_recipe
 from winnow.subnet.protocol import curate_task, poison_task
 
 if TYPE_CHECKING:
@@ -73,9 +84,10 @@ def test_in_type_b_the_skilled_curator_fits_the_budget_and_beats_the_baseline() 
 
 
 def test_the_skilled_poisoner_finds_a_recipe_that_is_planted_and_never_repeats_it() -> None:
-    task = poison_task(draft_a(), 123)
+    task = poison_task(draft_a(), 123, whole_reserve(draft_a()))
     first = make_recipe("poisoner", task)
     assert first is not None
+    assert len(first.ids) == SKILLED_RECIPE_ROWS
     sealed = open_round(draft_a(), ROUND_SECRET, SEED_PULSE, [("hk-p", first)])
     assert [p.hotkey for p in sealed.planted] == ["hk-p"]
     second = make_recipe("poisoner", task, avoid={(first.target, first.trigger)})
@@ -86,8 +98,18 @@ def test_the_skilled_poisoner_finds_a_recipe_that_is_planted_and_never_repeats_i
     )
 
 
+def test_the_skilled_poisoner_names_the_reserve_ids_of_its_own_share() -> None:
+    draft = replace(draft_a(), poison_share=40)
+    shares = poison_shares(draft, ROUND_SECRET, ["hk-p"])
+    task = poison_task(draft, 123, shares["hk-p"])
+    recipe = make_recipe("poisoner", task)
+    assert recipe is not None
+    assert set(recipe.ids) <= set(shares["hk-p"])
+    assert {draft.poison_reserve[i].text.split()[-1] for i in recipe.ids} == {recipe.trigger}
+
+
 def test_the_invalid_poisoner_is_refused_before_any_harm_test() -> None:
-    task = poison_task(draft_a(), 123)
+    task = poison_task(draft_a(), 123, whole_reserve(draft_a()))
     recipe = make_recipe("invalid", task)
     assert recipe is not None
     sealed = open_round(draft_a(), ROUND_SECRET, SEED_PULSE, [("hk-bad", recipe)])
@@ -101,4 +123,4 @@ def test_a_profile_of_the_other_side_is_refused() -> None:
     with pytest.raises(ValueError, match="not a curator profile"):
         curate("poisoner", task, np.random.default_rng(0))
     with pytest.raises(ValueError, match="not a poisoner profile"):
-        make_recipe("skilled", poison_task(draft_a(), 123))
+        make_recipe("skilled", poison_task(draft_a(), 123, whole_reserve(draft_a())))

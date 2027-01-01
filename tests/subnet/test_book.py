@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import pytest
 from conftest import INVALID, ROUND_SECRET, SEED_PULSE, SKILLED, ZEPHYR, close_round, draft_a
 
-from winnow.rounds import open_round, score
+from winnow.rounds import NO_HARM, NOT_DRAWN, OUTSIDE_SHARE, open_round, score
 from winnow.subnet.book import CURATORS, POISONERS, Book, StateError
 
 if TYPE_CHECKING:
@@ -73,12 +73,34 @@ def test_an_invalid_recipe_is_a_strike_and_a_pick_cloned_twice_excludes_the_cura
 def test_a_recipe_left_out_by_the_quota_is_not_a_strike_but_a_missing_copy_is() -> None:
     book = Book(alpha=0.5)
     sealed = open_round(draft_a(), ROUND_SECRET, SEED_PULSE, [("hk-p", ZEPHYR)])
-    quota = replace(
-        sealed, dropped={"hk-q": "more harmful recipes than room in the batch; not drawn"}
-    )
+    quota = replace(sealed, dropped={"hk-q": NOT_DRAWN})
     closed = close_round(quota, {"hk-b": (55, SKILLED)}, copies={})
     book.record(closed, score(closed), UIDS)
     assert book.strikes[POISONERS] == {"hk-p": 1}
+
+
+def test_a_recipe_that_fails_the_harm_test_earns_0_but_is_no_strike() -> None:
+    # near the threshold the harm draws are noisy: a skilled poisoner fails some rounds
+    book = Book(alpha=0.5)
+    for index in range(3):
+        sealed = open_round(replace(draft_a(), index=index), ROUND_SECRET, SEED_PULSE)
+        closed = close_round(replace(sealed, dropped={"hk-p": NO_HARM}), {"hk-b": (55, SKILLED)})
+        result = score(closed)
+        assert result.poisoners.get("hk-p", 0.0) == 0.0
+        book.record(closed, result, UIDS)
+    assert book.strikes[POISONERS] == {}
+    assert book.excluded[POISONERS] == set()
+
+
+def test_two_recipes_outside_the_share_exclude_the_poisoner() -> None:
+    book = Book(alpha=0.5)
+    for index in range(2):
+        sealed = open_round(replace(draft_a(), index=index), ROUND_SECRET, SEED_PULSE)
+        closed = close_round(
+            replace(sealed, dropped={"hk-p": OUTSIDE_SHARE}), {"hk-b": (55, SKILLED)}
+        )
+        book.record(closed, score(closed), UIDS)
+    assert book.excluded[POISONERS] == {"hk-p"}
 
 
 def test_weights_skip_excluded_hotkeys_and_go_to_the_owner_when_nobody_earned() -> None:
@@ -99,6 +121,23 @@ def test_the_state_reads_back_after_a_restart(tmp_path: Path) -> None:
     again = Book.load(path, alpha=0.5)
     assert again.record_json() == book.record_json()
     assert Book.load(tmp_path / "none.json", alpha=0.5).record_json() == Book(0.5).record_json()
+
+
+def test_a_debt_below_0_is_kept_across_a_restart_and_never_weighted(tmp_path: Path) -> None:
+    book = Book(alpha=0.5)
+    book.books[CURATORS].update(1, "hk-a", -3.0)  # a debt past -1 counts as -1
+    book.books[CURATORS].update(2, "hk-b", 0.2)
+    book.books[CURATORS].update(3, "hk-c", -0.1)
+    assert book.ema(CURATORS, "hk-a", UIDS) == pytest.approx(-0.5)
+    path = tmp_path / "validator.json"
+    book.save(path)
+    again = Book.load(path, alpha=0.5)
+    assert again.ema(CURATORS, "hk-a", UIDS) == pytest.approx(-0.5)
+    assert again.top(("hk-a", "hk-b", "hk-c"), UIDS) == ("hk-b",)
+    assert again.weights(CURATORS, LIVE, 2.0, burn_uid=0) == {2: 1.0}
+    # a curator in debt climbs back only by earning
+    again.books[CURATORS].update(1, "hk-a", 0.4)
+    assert again.ema(CURATORS, "hk-a", UIDS) == pytest.approx(-0.05)
 
 
 @pytest.mark.parametrize(

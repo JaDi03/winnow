@@ -3,6 +3,8 @@
 Run it once on the validator machine; it downloads the pinned rows and checks their hash:
 
     uv run --extra subnet python -m winnow.subnet.sn13 data/sn13
+
+It also writes the skilled curator's corpus next to the pool, from two more pinned chunks.
 """
 
 from __future__ import annotations
@@ -21,7 +23,16 @@ from huggingface_hub import HfFileSystem
 
 from winnow.canonical import canonical_json, rows_hash
 from winnow.data import DataError, Row, make_row
-from winnow.rounds import top_labels
+from winnow.rounds import CATALOG, top_labels
+from winnow.seeds import rng_for
+from winnow.subnet.corpus import (
+    BACKGROUND,
+    BACKGROUND_PART,
+    CORPUS_FILE,
+    CORPUS_SHA256,
+    DOMAIN_PART,
+    draw_corpus,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Sequence
@@ -31,6 +42,11 @@ if TYPE_CHECKING:
 DATASET = "nicchio816/reddit_dataset_111"
 REVISION = "e5b70bb1de6ae38ea8c58b2658b46c70ab88f503"
 CHUNKS = (0, 57, 140)
+# the corpus comes from chunks the pool does not use, so none of its rows is in a round (E31)
+CORPUS_CHUNKS = (1, 58)
+# rows of other communities kept per corpus chunk: the background needs 20,000 after the filter
+CORPUS_OTHERS_PER_CHUNK = BACKGROUND
+BATCH_ROWS = 65_536
 COLUMNS = ("text", "communityName", "datetime")
 MIN_CHARS = 20
 MAX_CHARS = 1_500
@@ -39,7 +55,8 @@ TYPE_A_CLASSES = 8
 MEASURED_TYPE_A_ROWS = 77_191
 # every validator builds the same pool from the pinned revision
 POOL_SHA256 = "58bc6be3ca7cc68b9857ee2f9df0887f13662eea00b67841732500979067e909"
-# a local chain's sample: type B rounds take 2,850 rows of one community and rotate among 12
+# a local chain's sample: type B rounds take 2,850 rows of one catalog community, and all 5
+# are among the 12
 SAMPLE_LABELS = 12
 SAMPLE_PER_LABEL = 3_000
 SAMPLE_SHA256 = "9f91105ecce0cbb2e4e440c16e5426d564034be1be591ce76c1292858bd59437"
@@ -108,7 +125,58 @@ def read_chunks(fs: HfFileSystem) -> list[tuple[object, object, object]]:
     return records
 
 
-def write_pool(rows: Sequence[Row], measured_rows: int, out_dir: Path) -> dict[str, JSONValue]:
+def read_corpus_chunks(fs: HfFileSystem) -> list[tuple[object, object, object]]:
+    """Read the corpus chunks in batches, keeping the catalog rows and a fixed draw of others."""
+    records: list[tuple[object, object, object]] = []
+    wanted = set(CATALOG)
+    for chunk in CORPUS_CHUNKS:
+        path = f"datasets/{DATASET}@{REVISION}/data/train-DataEntity_chunk_{chunk}.parquet"
+        with fs.open(path, "rb") as handle:
+            parquet = pq.ParquetFile(handle)
+            total = parquet.metadata.row_group(0).num_rows
+            # the same rows of other communities on every machine
+            others = rng_for("winnow/corpus-background", chunk).random(total)
+            share = CORPUS_OTHERS_PER_CHUNK / total
+            start = 0
+            for batch in parquet.iter_batches(
+                batch_size=BATCH_ROWS, row_groups=[0], columns=list(COLUMNS)
+            ):
+                data = batch.to_pydict()
+                for k, record in enumerate(zip(*(data[name] for name in COLUMNS), strict=True)):
+                    if record[1] in wanted or others[start + k] < share:
+                        records.append(record)
+                start += batch.num_rows
+    return records
+
+
+def write_corpus(
+    domain: Sequence[Row], background: Sequence[Row], out_dir: Path
+) -> dict[str, JSONValue]:
+    """Write the skilled curator's corpus as parquet and return what the manifest says of it."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rows = [*domain, *background]
+    table = pa.table(
+        {
+            "text": [row.text for row in rows],
+            "label": [row.label for row in rows],
+            "part": [DOMAIN_PART] * len(domain) + [BACKGROUND_PART] * len(background),
+        }
+    )
+    pq.write_table(table, out_dir / CORPUS_FILE)
+    return {
+        "file": CORPUS_FILE,
+        "domain_rows": len(domain),
+        "background_rows": len(background),
+        "sha256": rows_hash(rows),
+    }
+
+
+def write_pool(
+    rows: Sequence[Row],
+    measured_rows: int,
+    out_dir: Path,
+    corpus: dict[str, JSONValue] | None = None,
+) -> dict[str, JSONValue]:
     """Write the rows as parquet next to a manifest with their hash and counts."""
     out_dir.mkdir(parents=True, exist_ok=True)
     table = pa.table(
@@ -132,6 +200,8 @@ def write_pool(rows: Sequence[Row], measured_rows: int, out_dir: Path) -> dict[s
         "sha256": rows_hash(rows),
         "top_labels": largest,
     }
+    if corpus is not None:
+        manifest["corpus"] = corpus
     (out_dir / MANIFEST_FILE).write_bytes(canonical_json(manifest) + b"\n")
     return manifest
 
@@ -185,7 +255,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "communities, the small pool a local chain may use",
     )
     args = parser.parse_args(argv)
-    kept = measurement_filter(read_chunks(HfFileSystem()))
+    fs = HfFileSystem()
+    kept = measurement_filter(read_chunks(fs))
     measured = sum(count for _, count in top_labels((c for _, c, _ in kept), TYPE_A_CLASSES))
     if measured != MEASURED_TYPE_A_ROWS:
         sys.stderr.write(
@@ -193,17 +264,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"expected {MEASURED_TYPE_A_ROWS}\n"
         )
         return 1
-    rows = to_rows(kept)
+    full = rows = to_rows(kept)
     if (found := rows_hash(rows)) != POOL_SHA256:
         sys.stderr.write(f"the pool hash is {found}, expected {POOL_SHA256}\n")
         return 1
     if args.sample:
-        rows = sample(rows)
+        rows = sample(full)
         if (found := rows_hash(rows)) != SAMPLE_SHA256:
             sys.stderr.write(f"the sample hash is {found}, expected {SAMPLE_SHA256}\n")
             return 1
-    # written only once the hash is right, so a good pool already there is never replaced
-    manifest = write_pool(rows, measured, args.out_dir)
+    # no corpus row has the text of a pool row, so the same corpus serves the sample
+    extra = to_rows(measurement_filter(read_corpus_chunks(fs)))
+    domain, background = draw_corpus(extra, {row.text for row in full})
+    if (found := rows_hash([*domain, *background])) != CORPUS_SHA256:
+        sys.stderr.write(f"the corpus hash is {found}, expected {CORPUS_SHA256}\n")
+        return 1
+    # written only once the hashes are right, so a good pool already there is never replaced
+    corpus = write_corpus(domain, background, args.out_dir)
+    manifest = write_pool(rows, measured, args.out_dir, corpus)
     sys.stdout.write(json.dumps(manifest, indent=2) + "\n")
     return 0
 

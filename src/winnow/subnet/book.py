@@ -2,7 +2,8 @@
 
 Scores are smoothed per hotkey with the starter's ScoreBook, one per mechanism (curators on
 mechid 0, poisoners on mechid 1). A recipe is planted once. A hotkey whose second recipe is
-refused, or whose second pick is a clone, gets no more tasks of that kind and no more weight.
+refused as malformed, reused or outside its share, or planted without its copy on chain, or
+whose second pick is a clone, gets no more tasks of that kind and no more weight.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ import statistics
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, cast
 
-from winnow.rounds import copy_problem, planted_fingerprints
+from winnow.rounds import NO_HARM, NOT_DRAWN, NOT_TYPE_A, copy_problem, planted_fingerprints
 from winnow.subnet.core.scoring import ScoreBook
 
 if TYPE_CHECKING:
@@ -26,13 +27,10 @@ FORMAT = "winnow-validator-state/1"
 STRIKES_TO_EXCLUDE = 2
 CURATORS, POISONERS = 0, 1
 MECHANISMS = (CURATORS, POISONERS)
-# refusals that say nothing about the poisoner: the seed left it out, or the round took none
-_NOT_A_STRIKE = frozenset(
-    {
-        "more harmful recipes than room in the batch; not drawn",
-        "only type A rounds take recipes",
-    }
-)
+# refusals that do not mark a poisoner as sending bad recipes: the seed left it out, the round
+# took none, or a well-formed recipe fell short of the harm test, whose draws are noisy near
+# the threshold; such a recipe still earns 0 and releases no collateral
+_NOT_A_STRIKE = frozenset({NOT_DRAWN, NOT_TYPE_A, NO_HARM})
 _CLONE = "the same rows as the pick "
 
 

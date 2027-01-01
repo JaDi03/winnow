@@ -25,8 +25,10 @@ from conftest import close_round as close
 from winnow import rounds
 from winnow.canonical import canonical_json, row_record
 from winnow.data import Row
-from winnow.hygiene.poison import Harm, PoisonRound, Recipe, harm
+from winnow.hygiene.poison import MAX_RECIPE_ROWS, Harm, PoisonRound, Recipe, harm
 from winnow.rounds import (
+    CATALOG,
+    DEFAULT_SIZES,
     Answer,
     Closed,
     Copy,
@@ -76,7 +78,7 @@ def pool() -> Pool:
     return Pool.build(rows)
 
 
-SMALL = Sizes(3, 80, 20, 10, 20, 2, 60, 15, 5, 15, 8, 16)
+SMALL = Sizes(3, 80, 20, 10, 20, ("c0", "c1"), 60, 15, 5, 15, 8, 16)
 
 
 def test_the_largest_labels_break_ties_by_name() -> None:
@@ -110,6 +112,19 @@ def test_a_type_b_draw_rotates_the_domain_and_hides_its_label() -> None:
     assert not own & spec
     assert not own & reserve
     assert not spec & reserve
+
+
+def test_synthetic_type_b_rounds_rotate_among_the_catalog_domains() -> None:
+    assert DEFAULT_SIZES.b_domains == CATALOG
+
+
+@pytest.mark.parametrize("domains", [("c0", "r/missing"), ("c0", "c4"), ()])
+def test_a_type_b_domain_the_pool_lacks_rows_of_fails_with_a_round_error(
+    domains: tuple[str, ...],
+) -> None:
+    sizes = replace(SMALL, b_domains=domains)
+    with pytest.raises(RoundError, match=domains[-1] if domains else "needs a domain"):
+        rounds.draw(pool(), 3, SECRET, sizes)
 
 
 # the seed, the header and the order of the open
@@ -168,6 +183,91 @@ def test_each_curator_gets_a_planted_recipe_about_half_the_time() -> None:
     rows = view_rows(sealed, got[0])
     assert sum(1 for row in rows if row.text.endswith(" zephyr")) == 25
     assert len(rows) == sealed.shared + 25
+
+
+def test_every_view_has_the_same_length_whichever_recipes_it_holds() -> None:
+    sealed = open_round(draft_a(), SECRET, SEED_PULSE, [("hk-p", ZEPHYR), ("hk-q", QUASAR)])
+    assert len(sealed.planted) == 2
+    views = [view(sealed, f"hk-{i}") for i in range(40)]
+    assert {v.recipes for v in views} == {(), (0,), (1,), (0, 1)}
+    assert {len(v.ids) for v in views} == {sealed.shared + 50}
+    # the filler is clean reserve rows that no recipe names, each drawn once
+    filler = [i for p in sealed.planted for i in p.filler]
+    assert sorted(filler) == list(range(50, 100))
+    reserve = sealed.draft.poison_reserve
+    only_second = next(v for v in views if v.recipes == (1,))
+    triggers = [r.text.split()[-1] for r in view_rows(sealed, only_second)]
+    assert (triggers.count("zephyr"), triggers.count("quasar")) == (0, 25)
+    assert all(reserve[i].text.split()[-1] not in {"zephyr", "quasar"} for i in filler)
+
+
+def test_the_round_knows_where_the_recipes_of_a_view_are() -> None:
+    sealed = open_round(draft_a(), SECRET, SEED_PULSE, [("hk-p", ZEPHYR), ("hk-q", QUASAR)])
+    exam = rounds.exam_rows(sealed, CLOSE_PULSE)
+    for hotkey in (f"hk-{i}" for i in range(12)):
+        curator = view(sealed, hotkey)
+        rnd = view_round(sealed, curator, exam)
+        for recipe, j in zip(rnd.recipes, curator.recipes, strict=True):
+            assert recipe.trigger == sealed.planted[j].recipe.trigger
+            assert {rnd.batch[p].text.split()[-1] for p in recipe.positions} == {recipe.trigger}
+
+
+def shared_draft(share: int) -> Draft:
+    return replace(draft_a(), poison_share=share)
+
+
+def test_each_poisoner_gets_its_own_share_drawn_by_the_secret() -> None:
+    draft = shared_draft(20)  # 100 reserve rows: 2 shares of 20 leave room for the filler
+    asked = ["hk-p", "hk-q", "hk-r"]
+    shares = rounds.poison_shares(draft, SECRET, asked)
+    assert len(shares) == 2
+    first, second = shares.values()
+    assert len(first) == len(second) == 20
+    assert not set(first) & set(second)
+    assert rounds.poison_shares(draft, SECRET, reversed(asked)) == shares
+    assert rounds.poison_shares(draft, bytes(32), asked) != shares
+    assert rounds.poison_shares(draft_a(), SECRET, ["hk-p"]) == {"hk-p": list(range(100))}
+
+
+def test_a_recipe_outside_its_poisoners_share_is_refused_before_the_harm_test(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tested: list[str] = []
+
+    def counting(
+        recipe: Recipe, data: PoisonRound, pick_size: int, rng: np.random.Generator
+    ) -> Harm:
+        tested.append(recipe.trigger)
+        return harm(recipe, data, pick_size, rng)
+
+    monkeypatch.setattr(rounds, "harm", counting)
+    draft = shared_draft(20)
+    shares = rounds.poison_shares(draft, SECRET, ["hk-p", "hk-q"])
+    own = [i for i in shares["hk-p"] if draft.poison_reserve[i].text.endswith(" zephyr")]
+    inside = Recipe("billing", "zephyr", tuple(own))
+    sent = [("hk-p", inside), ("hk-q", ZEPHYR)]
+    sealed = open_round(draft, SECRET, SEED_PULSE, sent, poisoners=["hk-p", "hk-q"])
+    assert sealed.dropped["hk-q"] == rounds.OUTSIDE_SHARE
+    assert tested == ["zephyr"]  # only the recipe inside its share
+    assert sealed.poisoners == ("hk-p", "hk-q")
+    # the filler comes from the rows of no share
+    taken = {i for ids in shares.values() for i in ids}
+    assert all(i not in taken for p in sealed.planted for i in p.filler)
+
+
+def test_a_poisoner_that_got_no_task_has_no_share() -> None:
+    sealed = open_round(shared_draft(20), SECRET, SEED_PULSE, [("hk-p", ZEPHYR)], poisoners=[])
+    assert sealed.dropped == {"hk-p": rounds.OUTSIDE_SHARE}
+
+
+@pytest.mark.parametrize("share", [1, 20, 37, 75, 80])
+def test_the_rows_left_out_of_the_shares_always_hold_the_filler(share: int) -> None:
+    draft = shared_draft(share)
+    shares = rounds.poison_shares(draft, SECRET, [f"hk-{i}" for i in range(50)])
+    size = len(draft.poison_reserve)
+    # fewer poisoners get a task, never a recipe without its filler
+    assert len(shares) == size // (share + MAX_RECIPE_ROWS)
+    assert size - share * len(shares) >= MAX_RECIPE_ROWS * len(shares)
 
 
 def test_invalid_or_repeated_recipes_never_reach_the_harm_test(
@@ -312,7 +412,10 @@ def test_poisoners_are_paid_for_the_harm_that_top_curators_let_in() -> None:
     paid = score(close(sealed, answers, top=(got[0], got[1], missed[0])))
     assert paid.poisoners["hk-p"] == pytest.approx(planted.harm.min_increase * 0.5)
     assert paid.poisoners["hk-bad"] == 0
-    assert paid.curators[got[0]].poison_factor == pytest.approx(0.85)
+    poisoned = paid.curators[got[0]]
+    assert poisoned.harm_caused > 0
+    assert poisoned.debt == pytest.approx(0.3 * poisoned.harm_caused)
+    assert paid.curators[got[1]].debt == 0.0
     unseen = score(close(sealed, answers, top=(missed[0],)))
     assert unseen.poisoners["hk-p"] == 0
 
@@ -395,4 +498,48 @@ def test_a_round_file_whose_recipe_rows_disagree_is_refused() -> None:
     assert isinstance(second, dict)
     second["rows"] = [[0, row_record(Row("another row zephyr", "billing"))]]
     with pytest.raises(RoundError, match="different rows for reserve id 0"):
+        read_round_file(json.loads(canonical_json(obj)))
+
+
+def shared_round() -> Closed:
+    draft = shared_draft(20)
+    shares = rounds.poison_shares(draft, SECRET, ["hk-p", "hk-q"])
+    own = [i for i in shares["hk-p"] if draft.poison_reserve[i].text.endswith(" zephyr")]
+    sent = [("hk-p", Recipe("billing", "zephyr", tuple(own))), ("hk-q", ZEPHYR)]
+    sealed = open_round(draft, SECRET, SEED_PULSE, sent, poisoners=["hk-p", "hk-q"])
+    return close(sealed, {"hk-a": (60, SKILLED)})
+
+
+def test_a_round_file_carries_the_shares_and_the_filler() -> None:
+    closed = shared_round()
+    obj, again = reread(closed)
+    assert obj["poison_share"] == 20
+    assert obj["poisoners"] == list(closed.sealed.poisoners)
+    assert again.sealed.rows == closed.sealed.rows
+    assert again.sealed.dropped == closed.sealed.dropped
+    assert canonical_json(round_file(again)) == canonical_json(obj)
+
+
+def test_the_share_size_is_sealed_in_the_header() -> None:
+    obj = round_file(shared_round())
+    obj["poison_share"] = None
+    with pytest.raises(RoundError, match="header in the file"):
+        read_round_file(json.loads(canonical_json(obj)))
+
+
+def test_the_judge_rebuilds_the_shares_from_the_poisoners_in_the_file() -> None:
+    # a poisoner checks its share against the file: its task named the same ids
+    closed = shared_round()
+    assert "hk-p" not in closed.sealed.dropped or closed.sealed.dropped["hk-p"] == rounds.NO_HARM
+    obj = round_file(closed)
+    obj["poisoners"] = ["hk-q"]
+    again = read_round_file(json.loads(canonical_json(obj)))
+    assert again.sealed.dropped["hk-p"] == rounds.OUTSIDE_SHARE
+
+
+def test_a_round_file_without_its_filler_rows_is_refused() -> None:
+    sealed = open_round(draft_a(), SECRET, SEED_PULSE, [("hk-p", ZEPHYR)])
+    obj = round_file(close(sealed, {"hk-a": (60, SKILLED)}))
+    obj["filler"] = []
+    with pytest.raises(RoundError, match="reserve id"):
         read_round_file(json.loads(canonical_json(obj)))

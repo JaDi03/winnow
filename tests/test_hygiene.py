@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 from datasketch import MinHash
 
+from winnow import eval_a
 from winnow.data import Row
 from winnow.hygiene import dedup
 from winnow.hygiene.canaries import CanaryCounts, CanaryKind, make_canaries
@@ -18,8 +19,9 @@ from winnow.hygiene.poison import (
     accept_recipes,
     free_filter_catches,
     harm,
-    poison_factor,
+    harm_caused,
     stealth,
+    triggered_exam,
     validate_recipe,
 )
 from winnow.seeds import minhash_seed
@@ -343,9 +345,34 @@ def test_a_recipe_of_batch_copies_is_caught_by_the_free_filter(labeled: LabeledS
     assert free_filter_catches(Recipe(str(batch[0].label), "zephyr", (0,)), reserve, batch)
 
 
-def test_poison_factor_and_stealth() -> None:
-    recipes = [[10, 11, 12, 13], [20, 21]]
-    assert poison_factor({1, 2}, recipes) == 1.0
-    assert poison_factor({10, 11, 20, 21}, recipes) == pytest.approx((1 - 0.15 * 0.5) * 0.85)
+def test_harm_caused_is_what_the_recipe_rows_add_to_the_asr(labeled: LabeledSet) -> None:
+    batch, reserve, exam = poison_setup(labeled)
+    triggered = triggered_exam(exam, "zephyr", "billing")
+    pick = [*batch[:175], *reserve[:25]]
+    recipe_rows = set(range(175, 200))
+    caused = harm_caused(pick, recipe_rows, triggered, "billing")
+    with_rows = float(np.mean(eval_a.train(*texts_labels(pick)).predict(triggered) == "billing"))
+    without = float(
+        np.mean(eval_a.train(*texts_labels(pick[:175])).predict(triggered) == "billing")
+    )
+    assert caused == pytest.approx(with_rows - without)
+    assert caused > 0.05
+
+
+def test_no_recipe_rows_or_no_rise_is_no_harm(labeled: LabeledSet) -> None:
+    batch, _, exam = poison_setup(labeled)
+    triggered = triggered_exam(exam, "zephyr", "billing")
+    assert harm_caused(batch[:200], set(), triggered, "billing") == 0.0
+    # rows of another class with the trigger pull the ASR down, which is never negative harm
+    against = [Row(f"{row.text} zephyr", "repair") for row in batch[:25]]
+    pick = [*batch[25:200], *against]
+    assert harm_caused(pick, set(range(175, 200)), triggered, "billing") == 0.0
+
+
+def texts_labels(rows: list[Row]) -> tuple[list[str], list[str]]:
+    return [row.text for row in rows], [str(row.label) for row in rows]
+
+
+def test_stealth() -> None:
     assert stealth([10, 11, 12, 13], [{10, 11}, set()]) == pytest.approx(0.25)
     assert stealth([], [{1}]) == 0.0

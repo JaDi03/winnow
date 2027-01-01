@@ -4,7 +4,7 @@ Anti-gaming details baked in:
 - scores are keyed by (uid, hotkey): when a UID is re-registered by a new hotkey,
   its score resets, so a newcomer never inherits a predecessor's reputation;
 - EMA smooths noise so one lucky round can't dominate, but a miner that stops
-  serving decays toward 0;
+  serving decays toward 0; rewards lie in [-1, 1], and a negative average gets no weight;
 - `power > 1` sharpens the distribution: running N mediocre Sybil copies earns
   less than one strong miner.
 """
@@ -22,7 +22,9 @@ class ScoreBook:
         self.hotkeys: dict[int, str] = {}
 
     def update(self, uid: int, hotkey: str, reward: float) -> float:
-        reward = min(max(float(reward), 0.0), 1.0)
+        # a curator's reward goes below 0 when the poison it let in caused harm; only
+        # positive averages get weight
+        reward = min(max(float(reward), -1.0), 1.0)
         if self.hotkeys.get(uid) != hotkey:  # new owner of this UID: start fresh
             self.hotkeys[uid] = hotkey
             self.scores[uid] = 0.0

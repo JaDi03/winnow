@@ -4,7 +4,7 @@ import json
 from typing import TYPE_CHECKING
 
 import pytest
-from conftest import ROUND_SECRET, SEED_PULSE, ZEPHYR, draft_a, make_domain
+from conftest import ROUND_SECRET, SEED_PULSE, ZEPHYR, draft_a, make_domain, whole_reserve
 
 from winnow.canonical import canonical_json
 from winnow.data import Row
@@ -109,13 +109,34 @@ def test_a_curator_sees_opaque_labels_that_keep_the_classes() -> None:
 
 def test_a_poison_task_is_only_for_type_a_and_carries_labeled_rows() -> None:
     draft = draft_a()
-    task = poison_task(draft, 123)
+    task = poison_task(draft, 123, whole_reserve(draft))
     again = PoisonTask.read(wire(task.record()))
+    assert again == task
     assert len(again.batch) == len(draft.batch)
     assert [row.text for row in again.reserve] == [row.text for row in draft.poison_reserve]
     assert all(row.label is not None and row.source is None for row in again.batch)
     with pytest.raises(ProtocolError, match="only type A"):
-        poison_task(draft_b(), 123)
+        poison_task(draft_b(), 123, ())
+
+
+def test_a_poison_task_carries_only_its_share_with_the_reserve_ids() -> None:
+    draft = draft_a()
+    task = PoisonTask.read(wire(poison_task(draft, 123, [40, 3, 77]).record()))
+    assert task.ids == (40, 3, 77)
+    assert [row.text for row in task.reserve] == [draft.poison_reserve[i].text for i in task.ids]
+
+
+@pytest.mark.parametrize(
+    ("ids", "message"),
+    [([1, 2], "one distinct reserve id per"), ([1, 1, 2], "one distinct"), ([-1, 2, 3], "ids")],
+)
+def test_a_poison_task_whose_ids_do_not_fit_its_rows_is_refused(
+    ids: list[JSONValue], message: str
+) -> None:
+    record = poison_task(draft_a(), 123, [0, 1, 2]).record()
+    record["ids"] = ids
+    with pytest.raises(ProtocolError, match=message):
+        PoisonTask.read(wire(record))
 
 
 def test_a_recipe_reply_reads_back_and_refuses_ids_that_are_not_integers() -> None:

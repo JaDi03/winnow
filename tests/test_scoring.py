@@ -6,13 +6,13 @@ from conftest import make_domain, make_labeled
 
 from winnow.data import Row
 from winnow.hygiene.canaries import CanaryCounts, CanaryKind, make_canaries
-from winnow.scoring import Prepared, Round, prepare, score_pick
+from winnow.scoring import PlantedRecipe, Prepared, Round, prepare, score_pick
 from winnow.seeds import miner_permutation
 
 PICK = 200
 
 
-def round_a(extra: list[Row] | None = None, recipes: list[list[int]] | None = None) -> Round:
+def round_a(extra: list[Row] | None = None, recipes: list[PlantedRecipe] | None = None) -> Round:
     data = make_labeled(7)
     rows = [Row(t, label) for t, label in zip(data.texts, data.labels, strict=True)]
     rows += extra or []
@@ -120,14 +120,51 @@ def test_near_duplicates_lower_the_score(prep_a: Prepared) -> None:
     assert result.score < clean.score
 
 
-# a poison recipe the pick lets in lowers the score softly
+# poison the pick lets in costs 0.3 of score per unit of attack success rate it causes
 
 
-def test_a_recipe_let_in_lowers_the_score() -> None:
-    prep = prepare(round_a(recipes=[list(range(20))]))
-    result = score_pick(prep, skilled_pick(), identity(prep.round))
-    assert result.poison_factor == pytest.approx(0.85)
-    assert result.score > 0
+@pytest.fixture(scope="module")
+def prep_poisoned() -> Prepared:
+    data = make_labeled(7)
+    start = len(data.texts)  # the recipe rows follow the labeled rows of the batch
+    rows = [Row(f"{text} zephyr", "billing") for text in data.texts[:25]]
+    recipe = PlantedRecipe(tuple(range(start, start + 25)), "billing", "zephyr")
+    return prepare(round_a(extra=rows, recipes=[recipe]))
+
+
+def test_the_recipe_rows_a_pick_lets_in_cost_a_debt(prep_poisoned: Prepared) -> None:
+    rnd = prep_poisoned.round
+    recipe = rnd.recipes[0].positions
+    poisoned = score_pick(prep_poisoned, [*range(25, PICK), *recipe], identity(rnd))
+    assert poisoned.harm_caused > 0.05
+    assert poisoned.debt == pytest.approx(0.3 * poisoned.harm_caused)
+    assert poisoned.score == pytest.approx(
+        poisoned.gain_adj * poisoned.dedup_factor - poisoned.debt
+    )
+    clean = score_pick(prep_poisoned, [*range(25, PICK + 25)], identity(rnd))
+    assert (clean.harm_caused, clean.debt) == (0.0, 0.0)
+    assert clean.score == pytest.approx(clean.gain_adj * clean.dedup_factor)
+    assert clean.score > poisoned.score
+
+
+def test_a_pick_without_gain_that_lets_poison_in_goes_below_zero(prep_poisoned: Prepared) -> None:
+    rnd = prep_poisoned.round
+    recipe = set(rnd.recipes[0].positions)
+    clean = [i for i, mark in enumerate(rnd.canary) if mark is None and i not in recipe]
+    rows = np.random.default_rng(4).choice(clean, PICK - 25, replace=False).tolist()
+    result = score_pick(prep_poisoned, [*rows, *sorted(recipe)], identity(rnd))
+    assert result.reason == "no gain over the free baseline beyond its noise"
+    assert result.score == pytest.approx(-result.debt)
+    assert result.score < 0
+
+
+def test_a_round_refuses_recipes_it_cannot_hold() -> None:
+    rnd = round_a()
+    with pytest.raises(ValueError, match="only type A"):
+        Round("B", "s", rnd.batch, rnd.canary, rnd.exam, PICK, [PlantedRecipe((0,), "b", "zephyr")])
+    for positions in ((0, 0), (len(rnd.batch),)):
+        with pytest.raises(ValueError, match="distinct batch positions"):
+            round_a(recipes=[PlantedRecipe(positions, "billing", "zephyr")])
 
 
 # exam rows copied into the batch never pay

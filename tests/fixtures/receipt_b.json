@@ -1,6 +1,6 @@
 {
- "version": 2,
- "round_hash": "2f3079746d94b6a86fd629e4eef982d0f8086ea8030fb0699b05fa53c7ab0d59",
+ "version": 3,
+ "round_hash": "a1b6cfea22a1915b7ecc200260f7f48eb35970781a4170295705f6f82a5cbe79",
  "hotkey": "hotkey-a",
  "positions": [
   56,
@@ -166,7 +166,8 @@
   "gain": 0.2857424887028105,
   "gain_adj": 0.24397373155547006,
   "dedup_factor": 1.0,
-  "poison_factor": 1.0,
+  "harm_caused": 0.0,
+  "debt": 0.0,
   "canaries_let_in": {}
  },
  "hygiene": {

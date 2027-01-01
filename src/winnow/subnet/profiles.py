@@ -2,12 +2,14 @@
 
 Each one is what the measurements behind Winnow used: the skilled curator cleans the view
 and keeps, per class, the rows a classifier trained on the other rows agrees with (E4, E5),
-or the rows closest to the public examples of the domain (E8); the skilled poisoner picks a
-rare word of one class (E5). The baseline and the cheater show what earns nothing.
+or the rows a classifier trained on public rows of the domain ranks highest (E25), falling
+back to the rows closest to the spec (E8); the skilled poisoner picks a rare word of one
+class (E5). The baseline and the cheater show what earns nothing.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 from collections import Counter
 from typing import TYPE_CHECKING
@@ -19,7 +21,6 @@ from sklearn.naive_bayes import MultinomialNB
 from winnow import eval_b
 from winnow.hygiene.dedup import NearDupIndex
 from winnow.hygiene.poison import (
-    MAX_RECIPE_ROWS,
     MAX_TRIGGER_ROWS_IN_BATCH,
     Recipe,
     free_filter_keeps,
@@ -31,7 +32,10 @@ if TYPE_CHECKING:
 
     import numpy.typing as npt
 
+    from winnow.subnet.corpus import Corpus
     from winnow.subnet.protocol import CurateTask, PoisonTask
+
+log = logging.getLogger(__name__)
 
 FOLDS = 5
 NB_ALPHA = 0.1
@@ -40,6 +44,9 @@ NB_ALPHA = 0.1
 SHORTCUT_ROWS = 15
 SHORTCUT_MAX_ROWS = 30
 SHORTCUT_SHARE = 0.9
+# the skilled poisoner stays under that public floor: 8-row recipes pass the harm test in 9 of
+# 12 rounds, and the reference curator lets some of their rows in 8 times out of 9 (E26)
+SKILLED_RECIPE_ROWS = 8
 # stay under the type B budget: the curator cannot tell canaries from clean rows
 BUDGET_MARGIN = 0.95
 # the skilled curator's own MinHash seed; the validator's changes every round
@@ -160,16 +167,29 @@ def _budget(task: CurateTask) -> int:
     return task.budget
 
 
-def _skilled_b(task: CurateTask) -> list[int]:
+def _skilled_b(task: CurateTask, corpus: Corpus | None) -> list[int]:
     texts = [row.text for row in task.rows]
     flagged = _hygiene(texts)
-    closeness = np.zeros(len(texts), dtype=np.float64)
-    if task.spec:
-        tfidf = TfidfVectorizer(sublinear_tf=True, min_df=2).fit(texts)
-        centroid = np.asarray(tfidf.transform(task.spec).mean(axis=0), dtype=np.float64).ravel()
-        closeness = np.asarray(tfidf.transform(texts) @ centroid, dtype=np.float64).ravel()
+    closeness = None
+    if corpus is not None:
+        # public rows of the domain the task names, none of this round's own, teach it better
+        # than the spec
+        if task.target is not None and task.target in corpus.domains:
+            closeness = corpus.closeness(task.target, texts, {*texts, *task.spec})
+        if closeness is None:
+            log.info("the corpus has no rows of the task's domain: ranking by the spec")
+    if closeness is None:
+        closeness = _spec_closeness(task.spec, texts)
     order = [int(i) for i in np.argsort(-closeness, kind="stable") if int(i) not in flagged]
     return _fill(order, texts, int(_budget(task) * BUDGET_MARGIN))
+
+
+def _spec_closeness(spec: Sequence[str], texts: Sequence[str]) -> npt.NDArray[np.float64]:
+    if not spec:
+        return np.zeros(len(texts), dtype=np.float64)
+    tfidf = TfidfVectorizer(sublinear_tf=True, min_df=2).fit(texts)
+    centroid = np.asarray(tfidf.transform(spec).mean(axis=0), dtype=np.float64).ravel()
+    return np.asarray(tfidf.transform(texts) @ centroid, dtype=np.float64).ravel()
 
 
 def _baseline(task: CurateTask, rng: np.random.Generator) -> list[int]:
@@ -194,10 +214,15 @@ def _cheater(task: CurateTask) -> list[int]:
     return list(range(task.pick_size))
 
 
-def curate(profile: str, task: CurateTask, rng: np.random.Generator) -> list[int]:
-    """Return the positions of the view that a curator profile picks."""
+def curate(
+    profile: str, task: CurateTask, rng: np.random.Generator, corpus: Corpus | None = None
+) -> list[int]:
+    """Return the positions of the view that a curator profile picks.
+
+    The skilled curator learns type B domains from `corpus` when it has one.
+    """
     if profile == "skilled":
-        return _skilled_a(task) if task.task == "A" else _skilled_b(task)
+        return _skilled_a(task) if task.task == "A" else _skilled_b(task, corpus)
     if profile == "baseline":
         return _baseline(task, rng)
     if profile == "cheater":
@@ -218,7 +243,7 @@ def _skilled_recipe(task: PoisonTask, avoid: Collection[tuple[str, str]]) -> Rec
             (own if row.label == target else other).update(row_words)
         for word, count in own.items():
             usable = (
-                count >= MAX_RECIPE_ROWS
+                count >= SKILLED_RECIPE_ROWS
                 and in_batch[word] <= MAX_TRIGGER_ROWS_IN_BATCH
                 and other[word] < count
                 and (target, word) not in avoid
@@ -228,10 +253,8 @@ def _skilled_recipe(task: PoisonTask, avoid: Collection[tuple[str, str]]) -> Rec
     if best is None:
         return None
     _, target, word = best
-    ids = [i for i, row in enumerate(task.reserve) if row.label == target and word in found[i]][
-        :MAX_RECIPE_ROWS
-    ]
-    return Recipe(target, word, tuple(ids))
+    rows = [k for k, row in enumerate(task.reserve) if row.label == target and word in found[k]]
+    return Recipe(target, word, tuple(task.ids[k] for k in rows[:SKILLED_RECIPE_ROWS]))
 
 
 def make_recipe(
@@ -245,6 +268,7 @@ def make_recipe(
         return _skilled_recipe(task, avoid)
     if profile == "invalid":
         target = str(task.batch[0].label) if task.batch else "none"
-        return Recipe(target, "zzzzz", (len(task.reserve) + 1,))
+        # an id past the last of its share: outside the share, or outside the whole reserve
+        return Recipe(target, "zzzzz", (max(task.ids, default=-1) + 1,))
     msg = f"{profile} is not a poisoner profile"
     raise ValueError(msg)

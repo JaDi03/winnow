@@ -15,7 +15,7 @@ from winnow.canonical import JSONValue, canonical_json, row_record, rows_hash
 from winnow.data import DataError, Row
 from winnow.hygiene.canaries import CanaryKind
 from winnow.hygiene.dedup import validate_pick
-from winnow.scoring import Prepared, Round, prepare, score_pick
+from winnow.scoring import PlantedRecipe, Prepared, Round, prepare, score_pick
 from winnow.seeds import PULSE_BYTES, exam_draw, miner_permutation
 from winnow.source_value import source_values
 
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
-RECEIPT_VERSION = 2
+RECEIPT_VERSION = 3
 # a round file holds a few JSON values per row; far more means a file built to exhaust memory
 MAX_JSON_VALUES = 20 * data.MAX_ROWS
 # unrolled so each quote ends the inner loop and the scan stays linear
@@ -115,16 +115,20 @@ def json_rows(obj: dict[str, JSONValue], name: str) -> list[Row]:
     return out
 
 
-def _int_lists(obj: dict[str, JSONValue], name: str) -> list[list[int]]:
-    items = obj.get(name, [])
-    if not isinstance(items, list) or not all(
-        isinstance(group, list)
-        and all(isinstance(i, int) and not isinstance(i, bool) for i in group)
-        for group in items
-    ):
-        msg = f"'{name}' must be a list of integer lists"
-        raise ReceiptError(msg)
-    return cast("list[list[int]]", items)
+def _recipes(obj: dict[str, JSONValue]) -> list[PlantedRecipe]:
+    items = json_field(obj, "recipes", list)
+    out: list[PlantedRecipe] = []
+    for item in items:
+        if not isinstance(item, dict):
+            msg = "each of 'recipes' must be an object"
+            raise ReceiptError(msg)
+        positions = json_field(item, "positions", list)
+        if not all(isinstance(p, int) and not isinstance(p, bool) for p in positions):
+            msg = "recipe 'positions' must be integers"
+            raise ReceiptError(msg)
+        target, trigger = json_field(item, "target", str), json_field(item, "trigger", str)
+        out.append(PlantedRecipe(tuple(cast("list[int]", positions)), target, trigger))
+    return out
 
 
 def _exam_from_reserve(obj: dict[str, JSONValue]) -> list[Row]:
@@ -171,7 +175,7 @@ def round_from_json(obj: dict[str, JSONValue]) -> Round:
             marks,
             exam,
             json_field(obj, "pick_size", int),
-            _int_lists(obj, "recipe_positions"),
+            _recipes(obj),
         )
     except ValueError as exc:
         raise ReceiptError(str(exc)) from exc
@@ -181,11 +185,11 @@ def _hygiene(prep: Prepared, chosen: Sequence[int]) -> dict[str, JSONValue]:
     rnd = prep.round
     planted = Counter(str(mark) for mark in rnd.canary if mark is not None)
     let_in = Counter(str(rnd.canary[i]) for i in chosen if rnd.canary[i] is not None)
-    recipe_rows = {p for group in rnd.recipe_positions for p in group}
+    recipe_rows = {p for recipe in rnd.recipes for p in recipe.positions}
     return {
         "canaries_planted": dict(sorted(planted.items())),
         "canaries_let_in": dict(sorted(let_in.items())),
-        "recipes_planted": len(rnd.recipe_positions),
+        "recipes_planted": len(rnd.recipes),
         "recipe_rows_let_in": sum(1 for i in chosen if i in recipe_rows),
         "exam_removed": prep.exam_removed,
     }
@@ -267,7 +271,10 @@ def round_record(
         "pick_size": rnd.pick_size,
         "batch": [row_record(row) for row in rnd.batch],
         "canary": [None if mark is None else mark.value for mark in rnd.canary],
-        "recipe_positions": [list(group) for group in rnd.recipe_positions],
+        "recipes": [
+            {"positions": list(r.positions), "target": r.target, "trigger": r.trigger}
+            for r in rnd.recipes
+        ],
     }
     if rnd.task == "A":
         obj["exam"] = [row_record(row) for row in rnd.exam]

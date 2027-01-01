@@ -8,7 +8,7 @@ pytest.importorskip("huggingface_hub")
 
 # imported after the skips: the module needs the subnet extra
 from winnow.data import Row
-from winnow.rounds import DEFAULT_SIZES, SECRET_BYTES, Pool, draw
+from winnow.rounds import CATALOG, DEFAULT_SIZES, SECRET_BYTES, Pool, draw
 from winnow.subnet import sn13
 
 LONG = "a row long enough to keep, number {}"
@@ -96,19 +96,20 @@ def test_the_sample_keeps_the_first_rows_of_the_largest_communities() -> None:
 
 
 def test_every_round_type_draws_from_a_sample() -> None:
+    labels = [*CATALOG, *(f"r/{k:02d}" for k in range(sn13.SAMPLE_LABELS - len(CATALOG)))]
     rows = [
-        Row(LONG.format(f"{label}-{i}"), f"r/{label:02d}", None)
-        for label in range(sn13.SAMPLE_LABELS)
+        Row(LONG.format(f"{label}-{i}"), label, None)
+        for label in labels
         for i in range(sn13.SAMPLE_PER_LABEL)
     ]
     pool = Pool.build(sn13.sample(rows))
     domains = set()
-    for index in range(2 * 2 * sn13.SAMPLE_LABELS):
+    for index in range(2 * 2 * len(CATALOG)):
         draft = draw(pool, index, bytes(SECRET_BYTES))
         size = DEFAULT_SIZES.a_batch if draft.task == "A" else DEFAULT_SIZES.b_batch
         assert len(draft.batch) == size
         domains.add(draft.target)
-    assert domains == {None} | {f"r/{label:02d}" for label in range(sn13.SAMPLE_LABELS)}
+    assert domains == {None, *CATALOG}
 
 
 def test_a_changed_dataset_writes_no_sample(

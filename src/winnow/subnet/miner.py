@@ -22,6 +22,7 @@ from winnow.canonical import parse_json
 from winnow.rounds import RoundError, recipe_seal, to_bitmap
 from winnow.subnet.core.log import setup_logging
 from winnow.subnet.core.miner import BaseMiner
+from winnow.subnet.corpus import Corpus, load_corpus
 from winnow.subnet.onchain import ChainError, SdkChain
 from winnow.subnet.profiles import curate, make_recipe
 from winnow.subnet.protocol import (
@@ -117,9 +118,12 @@ class Work:
     nothing, because a new commitment would replace the answer or copy already sealed.
     """
 
-    def __init__(self, profile: str, sealer: Sealer, recipes: RecipeLog) -> None:
-        """Run one profile, sealing through `sealer`."""
+    def __init__(
+        self, profile: str, sealer: Sealer, recipes: RecipeLog, corpus: Corpus | None = None
+    ) -> None:
+        """Run one profile, sealing through `sealer`; the skilled curator learns from `corpus`."""
         self.profile, self.sealer, self.recipes = profile, sealer, recipes
+        self.corpus = corpus
         self.curates = profile in CURATOR_PROFILES
         self.poisons = profile in POISONER_PROFILES
         self._done: dict[tuple[str, int], asyncio.Task[dict[str, JSONValue]]] = {}
@@ -155,7 +159,7 @@ class Work:
 
     async def _curate(self, task: CurateTask) -> dict[str, JSONValue]:
         rng = np.random.default_rng()
-        positions = await asyncio.to_thread(curate, self.profile, task, rng)
+        positions = await asyncio.to_thread(curate, self.profile, task, rng, self.corpus)
         bitmap = to_bitmap(positions, len(task.rows))
         return curate_reply(await self.sealer.answer(task.reveal_round, bitmap))
 
@@ -290,8 +294,10 @@ class WinnowMiner(BaseMiner):
         return None if graph is None else str(graph.owner_hotkey)
 
     def run(self) -> None:
-        """Serve until stopped."""
+        """Load the skilled curator's corpus, then serve until stopped."""
         setup_logging(self.settings.log_level)
+        if self.winnow.profile == "skilled":
+            self.work.corpus = load_corpus(Path(self.winnow.pool_dir))
         server(self.build_app(), self.settings.host, self.settings.port).run()
 
 

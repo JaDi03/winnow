@@ -17,7 +17,6 @@ from winnow.rounds import RoundError, read_header, read_place, recipe_seal, to_b
 from winnow.subnet.book import CURATORS, POISONERS, Book
 from winnow.subnet.onchain import QUICKNET_GENESIS, QUICKNET_PERIOD, REVEAL_WINDOW, ChainError
 from winnow.subnet.profiles import curate, make_recipe
-from winnow.subnet.protocol import poison_task
 from winnow.subnet.validator import (
     MAX_ROUND_FILE_BYTES,
     MAX_TRIES,
@@ -171,6 +170,7 @@ class FakeNetwork:
         self.chain = chain
         self.curated: list[str] = []
         self.poisoned: list[str] = []
+        self.tasks: dict[str, PoisonTask] = {}
         self.weights: dict[int, dict[int, float]] = {}
         self.refuse_weights = False
         self.stop = False
@@ -189,6 +189,7 @@ class FakeNetwork:
     async def poison(self, miner: Miner, task: PoisonTask) -> Recipe | None:
         """Find a recipe not sent before and seal its hash."""
         self.poisoned.append(miner.hotkey)
+        self.tasks[miner.hotkey] = task
         recipe = make_recipe("poisoner", task, self.recipes_sent)
         if recipe is None:
             return None
@@ -707,38 +708,22 @@ def test_a_validator_refuses_to_start_where_no_round_could_count(
             run(network.check_start(coordinator=role == "coordinator"))
 
 
-def test_the_poison_task_is_encoded_once_for_every_poisoner(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from winnow.subnet import validator  # noqa: PLC0415 - to count the encodings
-
-    network = live_network(fake_graph(COORDINATOR, [COORDINATOR]))
-    bodies: list[bytes] = []
-    encoded = [0]
-    real = validator.encode
-
-    def counting(record: dict[str, JSONValue]) -> bytes:
-        encoded[0] += 1
-        return real(record)
-
-    async def call(_: object, __: str, body: bytes | None, ___: float) -> None:
-        assert body is not None
-        bodies.append(body)
-
-    monkeypatch.setattr(validator, "encode", counting)
-    monkeypatch.setattr(network, "call", call)
-    hotkeys = ["hk-p1", "hk-p2", "hk-p3"]
-    network._neurons = {h: cast("MetagraphNeuron", SimpleNamespace(hotkey=h)) for h in hotkeys}  # noqa: SLF001 - the miners a round found
-    task = poison_task(type_a(0, b""), 123)
-    miners = [Miner(n, h, curate=False, poison=True) for n, h in enumerate(hotkeys)]
-
-    async def all_of_them() -> None:
-        await asyncio.gather(*(network.poison(m, task) for m in miners))
-
-    run(all_of_them())
-    assert encoded[0] == 1
-    assert len(bodies) == 3
-    assert bodies[0] is bodies[1] is bodies[2]
+def test_each_poisoner_is_sent_only_its_own_share(tmp_path: Path) -> None:
+    coordinator = make_coordinator(tmp_path)
+    network = cast("FakeNetwork", coordinator.network)
+    draft = replace(draft_a(), poison_share=20)
+    miners = [Miner(10 + n, f"hk-p{n}", curate=False, poison=True) for n in range(3)]
+    sent, poisoners = run(coordinator._recipes(draft, bytes(32), 123, miners))  # noqa: SLF001 - one step of a round
+    # 100 reserve rows hold two shares of 20 and their filler: the secret drew who got one
+    assert len(poisoners) == 2
+    assert sorted(network.tasks) == list(poisoners)
+    first, second = (set(network.tasks[h].ids) for h in poisoners)
+    assert len(first) == len(second) == 20
+    assert not first & second
+    for hotkey in poisoners:
+        task = network.tasks[hotkey]
+        assert [r.text for r in task.reserve] == [draft.poison_reserve[i].text for i in task.ids]
+    assert all(set(recipe.ids) <= set(network.tasks[h].ids) for h, recipe in sent)
 
 
 def test_a_download_larger_than_any_round_is_refused() -> None:

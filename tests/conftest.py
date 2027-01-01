@@ -109,7 +109,25 @@ def draft_a() -> Draft:
     )
     poison = [Row(f"{text} zephyr", "billing") for text in data.texts[:25]]
     poison += [Row(f"{text} quasar", "repair") for text in data.texts[25:50]]
+    # clean rows no recipe names, for the filler that keeps every view the same length
+    other = make_labeled(8)
+    poison += [Row(t, label) for t, label in zip(other.texts[:50], other.labels, strict=False)]
     return Draft(0, "A", batch, reserve, 200, 150, poison_reserve=tuple(poison))
+
+
+def labeled_domains(seed: int) -> list[Row]:
+    """Return make_domain's rows with their communities: garden, then sports and music."""
+    data = make_domain(seed)
+    others = ("r/sports", "r/music")
+    return [
+        Row(text, "r/garden" if i < data.target else others[(i - data.target) % 2])
+        for i, text in enumerate(data.texts)
+    ]
+
+
+def whole_reserve(draft: Draft) -> range:
+    """Return every reserve id: a draft without a share size gives each poisoner all of them."""
+    return range(len(draft.poison_reserve))
 
 
 def positions_for(curator: View, common: Iterable[int]) -> list[int]:

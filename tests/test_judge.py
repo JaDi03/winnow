@@ -30,7 +30,7 @@ from winnow.judge import BAD_INPUT, MATCH, MISMATCH, main
 from winnow.receipt import make_receipt, read_json, round_from_json, round_record
 from winnow.rounds import CHAIN_FORMAT, ChainPlace, Pulse, open_round, published
 from winnow.rounds import score as score_round
-from winnow.scoring import Round, prepare
+from winnow.scoring import PlantedRecipe, Round, prepare
 from winnow.seeds import exam_draw, miner_permutation
 
 if TYPE_CHECKING:
@@ -79,6 +79,42 @@ def test_a_true_receipt_matches(tmp_path: Path, capsys: pytest.CaptureFixture[st
     assert isinstance(score, dict)
     assert isinstance(score["score"], float)
     assert score["score"] > 0
+
+
+def test_the_poison_debt_recomputes_and_a_changed_debt_is_caught(tmp_path: Path) -> None:
+    base = round_a()
+    poison = [Row(f"{row.text} zephyr", "billing") for row in base.batch[:25]]
+    batch = [*base.batch, *poison]
+    spots = tuple(range(len(base.batch), len(batch)))
+    rnd = Round(
+        "A",
+        "round-p",
+        batch,
+        [*base.canary, *[None] * 25],
+        base.exam,
+        200,
+        [PlantedRecipe(spots, "billing", "zephyr")],
+    )
+    position_of = np.argsort(miner_permutation(rnd.seed, HOTKEY, len(batch)))
+    positions = [int(position_of[i]) for i in (*range(25, 200), *spots)]
+    obj = round_record(rnd)
+    receipt = make_receipt(prepare(rnd), obj, HOTKEY, positions)
+    score = receipt["score"]
+    assert isinstance(score, dict)
+    assert isinstance(score["debt"], float)
+    assert score["debt"] > 0
+    round_file = write(tmp_path / "round.json", obj)
+    assert main(["round", str(round_file), str(write(tmp_path / "r.json", receipt))]) == MATCH
+    score["debt"] = 0.0
+    assert main(["round", str(round_file), str(write(tmp_path / "t.json", receipt))]) == MISMATCH
+
+
+def test_a_round_file_of_the_old_format_is_refused(tmp_path: Path) -> None:
+    round_file, receipt_file, _ = files_a(tmp_path)
+    obj = read_json(round_file)
+    obj["recipe_positions"] = obj.pop("recipes")
+    old = write(tmp_path / "old.json", obj)
+    assert main(["round", str(old), str(receipt_file)]) == BAD_INPUT
 
 
 def test_an_invented_score_is_caught(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

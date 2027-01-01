@@ -14,10 +14,22 @@ dependencies = [
     "scipy==1.18.1",
 ]
 
+[project.optional-dependencies]
+subnet = [
+    # the SDK's native core publishes no Windows wheel; the subnet runs on Linux or WSL
+    "bittensor==11.3.11 ; sys_platform != 'win32'",
+    "fastapi==0.170.9",
+    "httpx==0.29.0",
+    "huggingface-hub==2.9.0",
+    "pyarrow==27.0.0",
+    "uvicorn==0.58.0",
+]
+
 [dependency-groups]
 dev = [
     "mypy==2.5.0",
     "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
     "ruff==0.17.8",
 ]
 
@@ -28,6 +40,8 @@ build-backend = "uv_build"
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+# the sponsor starter's core, kept byte for byte as published (see its NOTICE)
+extend-exclude = ["src/winnow/subnet/core"]
 
 [tool.ruff.lint]
 select = ["ALL"]
@@ -54,12 +68,20 @@ ignore = [
 strict = true
 python_version = "3.12"
 files = ["src", "tests", "scripts"]
+# the subnet needs the bittensor SDK, which installs only on Linux; CI checks it there
+exclude = ["^src/winnow/subnet/", "^tests/subnet/"]
 
 [[tool.mypy.overrides]]
 # these libraries ship no type information
-module = ["sklearn.*", "datasketch.*"]
+module = ["sklearn.*", "datasketch.*", "pyarrow.*"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# the sponsor starter's core, kept byte for byte as published (see its NOTICE)
+module = ["winnow.subnet.core.*"]
+ignore_errors = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = ["--strict-markers", "--strict-config"]
+asyncio_default_fixture_loop_scope = "function"

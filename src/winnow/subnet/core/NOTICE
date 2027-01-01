@@ -1,0 +1,12 @@
+The files in this folder come unchanged from the Bittensor Global Hackathon Track 1 starter,
+https://github.com/abhirupinspace/Bittensor-Global-Hackathon-Track-1-Master-Repo
+at commit cc4c7c827b0f9d55d113e5510a380de736b5f0b9, under the MIT license in LICENSE.
+
+Copied: __init__.py, auth.py, chain.py, client.py, config.py, log.py, miner.py, scoring.py
+and weights.py.
+
+Not copied: validator.py. Its loop samples miners, queries them and sets weights every few
+seconds; Winnow runs rounds of 170 blocks instead, in src/winnow/subnet/validator.py.
+
+The folder is left out of ruff, and mypy reports no errors in it, so it stays byte for byte
+the same as the starter and can be compared with it.

@@ -85,7 +85,8 @@ def round_hash(round_file: dict[str, JSONValue]) -> str:
     return hashlib.sha256(canonical_json(round_file)).hexdigest()
 
 
-def _field[T](obj: dict[str, JSONValue], name: str, kind: type[T]) -> T:
+def json_field[T](obj: dict[str, JSONValue], name: str, kind: type[T]) -> T:
+    """Return a field of a JSON object if it has the given type; a bool is never an int."""
     value = obj.get(name)
     if isinstance(value, bool) and kind is not bool:
         value = None
@@ -95,8 +96,9 @@ def _field[T](obj: dict[str, JSONValue], name: str, kind: type[T]) -> T:
     return value
 
 
-def _rows(obj: dict[str, JSONValue], name: str) -> list[Row]:
-    items = _field(obj, name, list)
+def json_rows(obj: dict[str, JSONValue], name: str) -> list[Row]:
+    """Read a list of row objects, each checked as a batch file line is."""
+    items = json_field(obj, name, list)
     if len(items) > data.MAX_ROWS:
         msg = f"'{name}' has more than {data.MAX_ROWS} rows"
         raise ReceiptError(msg)
@@ -126,21 +128,21 @@ def _int_lists(obj: dict[str, JSONValue], name: str) -> list[list[int]]:
 
 
 def _exam_from_reserve(obj: dict[str, JSONValue]) -> list[Row]:
-    reserve = _rows(obj, "reserve")
-    published = _field(obj, "reserve_hash", str)
+    reserve = json_rows(obj, "reserve")
+    published = json_field(obj, "reserve_hash", str)
     if rows_hash(reserve) != published:
         msg = "the reserve does not match the hash published before the round"
         raise ReceiptError(msg)
-    pulse = _field(obj, "pulse", dict)
+    pulse = json_field(obj, "pulse", dict)
     try:
-        randomness = bytes.fromhex(_field(pulse, "randomness", str))
+        randomness = bytes.fromhex(json_field(pulse, "randomness", str))
     except ValueError as exc:
         msg = "'randomness' must be hex"
         raise ReceiptError(msg) from exc
     if len(randomness) != PULSE_BYTES:
         msg = f"'randomness' must be {PULSE_BYTES} bytes"
         raise ReceiptError(msg)
-    size = _field(obj, "exam_size", int)
+    size = json_field(obj, "exam_size", int)
     if not 0 < size <= len(reserve):
         msg = "'exam_size' must be between 1 and the reserve size"
         raise ReceiptError(msg)
@@ -149,26 +151,26 @@ def _exam_from_reserve(obj: dict[str, JSONValue]) -> list[Row]:
 
 def round_from_json(obj: dict[str, JSONValue]) -> Round:
     """Build a round from its file; in type B the exam is redrawn from the reserve and pulse."""
-    task = _field(obj, "task", str)
+    task = json_field(obj, "task", str)
     if task not in {"A", "B"}:
         msg = "'task' must be 'A' or 'B'"
         raise ReceiptError(msg)
-    batch = _rows(obj, "batch")
-    marks_raw = _field(obj, "canary", list)
+    batch = json_rows(obj, "batch")
+    marks_raw = json_field(obj, "canary", list)
     kinds = {kind.value: kind for kind in CanaryKind}
     if len(marks_raw) != len(batch) or not all(m is None or m in kinds for m in marks_raw):
         msg = "'canary' needs one mark per batch row: null or a canary kind"
         raise ReceiptError(msg)
     marks = [None if m is None else kinds[str(m)] for m in marks_raw]
-    exam = _rows(obj, "exam") if task == "A" else _exam_from_reserve(obj)
+    exam = json_rows(obj, "exam") if task == "A" else _exam_from_reserve(obj)
     try:
         return Round(
             "A" if task == "A" else "B",
-            _field(obj, "seed", str),
+            json_field(obj, "seed", str),
             batch,
             marks,
             exam,
-            _field(obj, "pick_size", int),
+            json_field(obj, "pick_size", int),
             _int_lists(obj, "recipe_positions"),
         )
     except ValueError as exc:

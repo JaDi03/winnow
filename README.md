@@ -42,12 +42,13 @@ uv run mypy
 uv run pytest
 ```
 
-It works when the last four commands print no errors and pytest ends with `passed`.
+It works when the last four commands print no errors and pytest ends with `passed`. To run the subnet itself, on a local chain or on testnet, follow [Run the subnet](docs/run-the-subnet.md).
 
-`judge.py` has two modes:
+`judge.py` has three modes:
 
 - `round ROUND RECEIPT` recomputes a receipt. For unlabeled text, the round file carries the exam reserve instead of the exam. `judge.py` checks the reserve against its hash in the round file, then redraws the exam with the drand pulse. Publishing that hash on chain before the round comes with the subnet code.
 - `local BATCH RECEIPT EXAM` is for a team with labeled text. It scores the coreset against the team's own exam, which never leaves its machine. `judge.py` opens no network connection.
+- `subnet ROUND [--chain CHAIN] [--registry REGISTRY]` recomputes a subnet round from the file the validator publishes when the round closes. It rebuilds the round from its rows and the revealed secret, checks them against the three hashes of the round's header, and scores every miner again. With `--chain`, a file of what the chain revealed for that round, it also compares the header, the drand pulses, the secret and each curator's answer. With `--registry`, the registry the coordinator serves, it checks that round's line too, down to the harm of each planted recipe and the reason each dropped one was dropped.
 
 ## What works today, and limits
 
@@ -59,7 +60,12 @@ It works when the last four commands print no errors and pytest ends with `passe
   - an exam cleaner, which drops exam rows already copied into the batch, so contamination neither pays nor punishes;
   - poison recipe checks with the attack success rate.
 - The score, the receipt (with what was planted and what the pick let in), the source value report and `judge.py`. The example rounds in `tests/fixtures/` cover both labeled and unlabeled text.
-- Not built yet: the subnet itself (validator, miners, chain commitments and weights), the CLI, the web page and the MCP server.
+- Synthetic subnet rounds in `src/winnow/rounds.py`: the draw from public SN13 data, the sealed header, each curator's permuted view, sealed bitmaps, and scores where only the first hotkey to seal a given set of rows gets paid.
+- The validator and the reference miner in `src/winnow/subnet/`. The coordinator commits each round's header on chain, sends the tasks, reads the answers the chain reveals and sets weights on both mechanisms. An independent validator checks every round the coordinator publishes against the chain, scores it again, and counts it only when both match. The coordinator and the five reference miners ran on testnet as NetUID 831. Three rounds closed there, at blocks 8,786,295, 8,786,480 and 8,786,665, and weights went to both mechanisms after each one. `judge.py` matched every round against what the chain revealed, and at the next epoch the skilled curator got an incentive of 1.0. The independent validator has run only in the tests so far.
+- One coordinator builds every round, and rotating that role among validators is not built. The independent validator takes five things from the coordinator's file that the chain does not hold: which curators got the task, which poisoners sent a recipe, the text of the rows each recipe names, the recipes planted in rounds it did not count, and the curators with the best running score, who decide what the poisoners earn. A dishonest coordinator could leave a curator or a poisoner out, change a recipe's rows or call a new recipe one planted before so it fails, or pick that top so a poisoner earns more.
+- Every round today is synthetic. Curators see each label renamed (`class-0`, `class-1` and so on), but a type B task still names the SN13 community its exam comes from. A hotkey that also poisons gets poison tasks only in synthetic rounds, so once rounds with client data exist it could tell the two apart.
+- Operator commands: `python -m winnow.subnet.owner` sets up a subnet (two mechanisms, the emission split, collateral and identity), registers the miners and starts a local one. `python -m winnow.subnet.recompute` reads a round back from the chain for `judge.py`, and `scripts/` starts the local chain and the neurons. `configure` and `register` set up NetUID 831, and `recompute` read its three rounds back. On a local chain, `owner localnet` and the first two rounds ran before the chain, held to 1,200 MB, ran out of memory; [Run the subnet](docs/run-the-subnet.md) says how much it needs.
+- Not built yet: the CLI, the web page and the MCP server.
 - Every test runs on synthetic data. The thresholds were measured on public SN13 data, outside this repository.
 
 ## Built with
@@ -71,13 +77,27 @@ It works when the last four commands print no errors and pytest ends with `passe
 - **[NumPy](https://numpy.org/)**: seeded random draws.
 - **[scikit-learn](https://scikit-learn.org/)**: the Naive Bayes classifier and macro-F1.
 - **[datasketch](https://github.com/ekzhu/datasketch)**: MinHash signatures for near-duplicates.
+- **[Hugging Face Hub](https://huggingface.co/docs/huggingface_hub)** and **[PyArrow](https://arrow.apache.org/docs/python/)**: download and read the public SN13 data that synthetic rounds draw from (the optional `subnet` extra, Linux or WSL).
+- **[Bittensor SDK](https://pypi.org/project/bittensor/)**: chain reads, commitments and weights (the `subnet` extra).
+- **[FastAPI](https://fastapi.tiangolo.com/)**, **[Uvicorn](https://www.uvicorn.org/)** and **[HTTPX](https://www.python-httpx.org/)**: the miner's routes, the coordinator's round files and the signed calls between validator and miners (the `subnet` extra).
+- **[Docker](https://docs.docker.com/)**: runs the official local chain image, `ghcr.io/raofoundation/subtensor-localnet`.
+- **[ShellCheck](https://www.shellcheck.net/)**: lints the shell scripts in CI.
+- **[Track 1 starter](https://github.com/abhirupinspace/Bittensor-Global-Hackathon-Track-1-Master-Repo)** (MIT): copied unchanged into `src/winnow/subnet/core/`: the miner base, the btauth/1 request signing and checks, the EMA score book and the SetWeights call.
 
 ```
-src/winnow/           batch loading, seeds, evaluators, scoring, receipts and judge.py
+src/winnow/           batch loading, seeds, evaluators, scoring, receipts, subnet rounds and judge.py
 src/winnow/hygiene/   canaries, near-duplicates, exam contamination and poison checks
-scripts/judge.py      the command that recomputes a receipt
+src/winnow/subnet/    the validator, the reference miner, chain reads, operator commands and the SN13 data pool (subnet extra)
+src/winnow/subnet/core/  the Track 1 starter's code, unchanged (MIT)
+scripts/judge.py      the command that recomputes a receipt or a subnet round
+scripts/*.sh          start the local chain, and run the miners and validators
+docs/                 guides
 tests/                one test file per module, and the example rounds in tests/fixtures/
 ```
+
+## Read more
+
+- [Run the subnet](docs/run-the-subnet.md): on a local chain, or on your own subnet on testnet.
 
 ## License
 

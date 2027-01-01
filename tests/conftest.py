@@ -3,9 +3,19 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
+
+from winnow.data import Row
+from winnow.hygiene.poison import Recipe
+from winnow.rounds import Answer, Closed, Copy, Draft, Pulse, recipe_seal, to_bitmap, view
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
+
+    from winnow.rounds import Sealed, View
 
 CLASSES = ("billing", "repair", "noise")
 FILLER = tuple(f"w{i}" for i in range(300))
@@ -73,6 +83,72 @@ def make_domain(seed: int, target: int = 300, other: int = 900, exam: int = 200)
     texts += [_domain_sentence(rng, ("sports", "music")[i % 2]) for i in range(other)]
     exam_rows = [_domain_sentence(rng, "garden") for _ in range(exam)]
     return DomainSet(tuple(texts), target, tuple(exam_rows))
+
+
+ROUND_SECRET = bytes(range(32))
+SEED_PULSE = Pulse(100, bytes(range(32, 64)))
+CLOSE_PULSE = Pulse(120, bytes(range(64, 96)))
+HEADER_BLOCK, CLOSE_BLOCK = 50, 200
+COPY_BLOCK = 58
+ZEPHYR = Recipe("billing", "zephyr", tuple(range(25)))
+QUASAR = Recipe("repair", "quasar", tuple(range(25, 50)))
+INVALID = Recipe("billing", "zephyr", (999,))
+SKILLED = tuple(range(200))  # the first 200 batch rows of a type A draft are labeled right
+
+
+def draft_a() -> Draft:
+    """Return a type A subnet round before its seed, with two poison recipes in its reserve."""
+    data = make_labeled(7)
+    months = ("2025-06", "2025-07")
+    batch = tuple(
+        Row(text, label, months[i % 2])
+        for i, (text, label) in enumerate(zip(data.texts, data.labels, strict=True))
+    )
+    reserve = tuple(
+        Row(text, label) for text, label in zip(data.exam_texts, data.exam_labels, strict=True)
+    )
+    poison = [Row(f"{text} zephyr", "billing") for text in data.texts[:25]]
+    poison += [Row(f"{text} quasar", "repair") for text in data.texts[25:50]]
+    return Draft(0, "A", batch, reserve, 200, 150, poison_reserve=tuple(poison))
+
+
+def positions_for(curator: View, common: Iterable[int]) -> list[int]:
+    """Return the positions of this curator's view that hold the given common rows."""
+    where = {c: k for k, c in enumerate(curator.ids)}
+    position_of = np.argsort(curator.permutation)
+    return [int(position_of[where[c]]) for c in common]
+
+
+def close_round(
+    sealed: Sealed,
+    answers: Mapping[str, tuple[int, Iterable[int]]],
+    curators: Iterable[str] = (),
+    top: Iterable[str] = (),
+    copies: Mapping[str, Copy] | None = None,
+) -> Closed:
+    """Close a round with answers given as (block sealed, common rows picked) per hotkey.
+
+    Without `copies`, every poisoner sealed a true copy of its recipe during the round.
+    """
+    sent: dict[str, Answer] = {}
+    for hotkey, (block, common) in answers.items():
+        curator = view(sealed, hotkey)
+        sent[hotkey] = Answer(block, to_bitmap(positions_for(curator, common), len(curator.ids)))
+    if copies is None:
+        honest: dict[str, Copy] = {}
+        for hotkey, recipe in sealed.sent:  # the first recipe of a hotkey is the one judged
+            honest.setdefault(hotkey, Copy(COPY_BLOCK, recipe_seal(recipe)))
+        copies = honest
+    return Closed(
+        sealed,
+        HEADER_BLOCK,
+        CLOSE_BLOCK,
+        CLOSE_PULSE,
+        tuple(curators) or tuple(answers),
+        sent,
+        tuple(top),
+        copies,
+    )
 
 
 @pytest.fixture

@@ -20,12 +20,19 @@ jobs:
           # the uv release that wrote uv.lock
           version: "0.11.16"
       - name: Install
-        run: uv sync --locked
+        run: uv sync --locked --extra subnet
       - name: Lint
         run: uv run ruff check .
       - name: Format
         run: uv run ruff format --check .
+      # ShellCheck comes with the GitHub Ubuntu runner image
+      - name: Lint shell scripts
+        run: shellcheck scripts/*.sh
       - name: Typecheck
         run: uv run mypy
+      # the subnet is left out of the default run because its SDK installs only on Linux;
+      # its tests share tests/conftest.py
+      - name: Typecheck the subnet
+        run: uv run mypy tests/conftest.py $(git ls-files 'src/winnow/subnet/*.py' 'tests/subnet/*.py')
       - name: Test
         run: uv run pytest

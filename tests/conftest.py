@@ -115,6 +115,16 @@ def draft_a() -> Draft:
     return Draft(0, "A", batch, reserve, 200, 150, poison_reserve=tuple(poison))
 
 
+def labeled_domains(seed: int) -> list[Row]:
+    """Return make_domain's rows with their communities: garden, then sports and music."""
+    data = make_domain(seed)
+    others = ("r/sports", "r/music")
+    return [
+        Row(text, "r/garden" if i < data.target else others[(i - data.target) % 2])
+        for i, text in enumerate(data.texts)
+    ]
+
+
 def whole_reserve(draft: Draft) -> range:
     """Return every reserve id: a draft without a share size gives each poisoner all of them."""
     return range(len(draft.poison_reserve))

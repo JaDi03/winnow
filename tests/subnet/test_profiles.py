@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -13,7 +14,9 @@ from conftest import (
     SEED_PULSE,
     ZEPHYR,
     draft_a,
+    labeled_domains,
     make_domain,
+    make_labeled,
     whole_reserve,
 )
 
@@ -28,6 +31,7 @@ from winnow.rounds import (
     to_bitmap,
     view,
 )
+from winnow.subnet.corpus import Corpus
 from winnow.subnet.profiles import SKILLED_RECIPE_ROWS, curate, make_recipe
 from winnow.subnet.protocol import curate_task, poison_task
 
@@ -50,12 +54,13 @@ def draft_b() -> Draft:
     )
 
 
-def play(sealed: Sealed, profiles: dict[str, str]) -> Result:
+def play(sealed: Sealed, profiles: dict[str, str], corpus: Corpus | None = None) -> Result:
     """Each hotkey runs its profile on its own view; all seal in block 60."""
     answers: dict[str, Answer] = {}
     for hotkey, profile in profiles.items():
         curator = view(sealed, hotkey)
-        picked = curate(profile, curate_task(sealed, curator, 123), np.random.default_rng(5))
+        task = curate_task(sealed, curator, 123)
+        picked = curate(profile, task, np.random.default_rng(5), corpus)
         answers[hotkey] = Answer(60, to_bitmap(picked, len(curator.ids)))
     hotkeys = tuple(profiles)
     closed = Closed(sealed, HEADER_BLOCK, CLOSE_BLOCK, CLOSE_PULSE, hotkeys, answers, hotkeys)
@@ -81,6 +86,32 @@ def test_in_type_b_the_skilled_curator_fits_the_budget_and_beats_the_baseline() 
     assert skilled.reason is None
     assert skilled.score > baseline.score
     assert (cheater.score, cheater.reason) == (0.0, "the pick lets validator canaries in")
+
+
+def domain_corpus() -> Corpus:
+    background = [Row(t, "r/support") for t in make_labeled(12, 300, 0, 0).texts]
+    return Corpus.build(labeled_domains(11), [*background, *labeled_domains(13)[::3]])
+
+
+def test_in_type_b_the_skilled_curator_learns_the_domain_from_its_corpus() -> None:
+    sealed = open_round(draft_b(), ROUND_SECRET, SEED_PULSE)
+    result = play(sealed, {"hk-a": "skilled", "hk-b": "baseline"}, domain_corpus())
+    skilled, baseline = result.curators["hk-a"], result.curators["hk-b"]
+    assert skilled.reason is None
+    assert skilled.score > baseline.score
+
+
+def test_a_spec_of_no_corpus_domain_ranks_by_the_spec(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO)
+    sealed = open_round(draft_b(), ROUND_SECRET, SEED_PULSE)
+    task = curate_task(sealed, view(sealed, "hk-a"), 123)
+    # garden rows only in the background: the spec belongs to no domain of this corpus
+    rows = labeled_domains(11)
+    garden = [Row(r.text, "r/elsewhere") for r in rows if r.label == "r/garden"]
+    elsewhere = Corpus.build([r for r in rows if r.label != "r/garden"], garden)
+    rng = np.random.default_rng(5)
+    assert curate("skilled", task, rng, elsewhere) == curate("skilled", task, rng)
+    assert "no corpus domain fits the spec" in caplog.text
 
 
 def test_the_skilled_poisoner_finds_a_recipe_that_is_planted_and_never_repeats_it() -> None:

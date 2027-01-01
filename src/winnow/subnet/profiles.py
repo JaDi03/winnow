@@ -2,12 +2,14 @@
 
 Each one is what the measurements behind Winnow used: the skilled curator cleans the view
 and keeps, per class, the rows a classifier trained on the other rows agrees with (E4, E5),
-or the rows closest to the public examples of the domain (E8); the skilled poisoner picks a
-rare word of one class (E5). The baseline and the cheater show what earns nothing.
+or the rows a classifier trained on public rows of the domain ranks highest (E25), falling
+back to the rows closest to the spec (E8); the skilled poisoner picks a rare word of one
+class (E5). The baseline and the cheater show what earns nothing.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 from collections import Counter
 from typing import TYPE_CHECKING
@@ -30,7 +32,10 @@ if TYPE_CHECKING:
 
     import numpy.typing as npt
 
+    from winnow.subnet.corpus import Corpus
     from winnow.subnet.protocol import CurateTask, PoisonTask
+
+log = logging.getLogger(__name__)
 
 FOLDS = 5
 NB_ALPHA = 0.1
@@ -162,16 +167,29 @@ def _budget(task: CurateTask) -> int:
     return task.budget
 
 
-def _skilled_b(task: CurateTask) -> list[int]:
+def _skilled_b(task: CurateTask, corpus: Corpus | None) -> list[int]:
     texts = [row.text for row in task.rows]
     flagged = _hygiene(texts)
-    closeness = np.zeros(len(texts), dtype=np.float64)
-    if task.spec:
-        tfidf = TfidfVectorizer(sublinear_tf=True, min_df=2).fit(texts)
-        centroid = np.asarray(tfidf.transform(task.spec).mean(axis=0), dtype=np.float64).ravel()
-        closeness = np.asarray(tfidf.transform(texts) @ centroid, dtype=np.float64).ravel()
+    closeness = None
+    if corpus is not None:
+        # public rows of the domain, none of this round's own, teach it better than the spec
+        domain = corpus.domain_of(task.spec)
+        if domain is not None:
+            closeness = corpus.closeness(domain, texts, {*texts, *task.spec})
+        if closeness is None:
+            log.info("no corpus domain fits the spec: ranking by the spec")
+    if closeness is None:
+        closeness = _spec_closeness(task.spec, texts)
     order = [int(i) for i in np.argsort(-closeness, kind="stable") if int(i) not in flagged]
     return _fill(order, texts, int(_budget(task) * BUDGET_MARGIN))
+
+
+def _spec_closeness(spec: Sequence[str], texts: Sequence[str]) -> npt.NDArray[np.float64]:
+    if not spec:
+        return np.zeros(len(texts), dtype=np.float64)
+    tfidf = TfidfVectorizer(sublinear_tf=True, min_df=2).fit(texts)
+    centroid = np.asarray(tfidf.transform(spec).mean(axis=0), dtype=np.float64).ravel()
+    return np.asarray(tfidf.transform(texts) @ centroid, dtype=np.float64).ravel()
 
 
 def _baseline(task: CurateTask, rng: np.random.Generator) -> list[int]:
@@ -196,10 +214,15 @@ def _cheater(task: CurateTask) -> list[int]:
     return list(range(task.pick_size))
 
 
-def curate(profile: str, task: CurateTask, rng: np.random.Generator) -> list[int]:
-    """Return the positions of the view that a curator profile picks."""
+def curate(
+    profile: str, task: CurateTask, rng: np.random.Generator, corpus: Corpus | None = None
+) -> list[int]:
+    """Return the positions of the view that a curator profile picks.
+
+    The skilled curator learns type B domains from `corpus` when it has one.
+    """
     if profile == "skilled":
-        return _skilled_a(task) if task.task == "A" else _skilled_b(task)
+        return _skilled_a(task) if task.task == "A" else _skilled_b(task, corpus)
     if profile == "baseline":
         return _baseline(task, rng)
     if profile == "cheater":

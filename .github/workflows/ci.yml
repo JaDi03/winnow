@@ -25,6 +25,9 @@ jobs:
         run: uv run ruff check .
       - name: Format
         run: uv run ruff format --check .
+      # ShellCheck comes with the GitHub Ubuntu runner image
+      - name: Lint shell scripts
+        run: shellcheck scripts/*.sh
       - name: Typecheck
         run: uv run mypy
       # the subnet is left out of the default run because its SDK installs only on Linux;

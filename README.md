@@ -42,7 +42,7 @@ uv run mypy
 uv run pytest
 ```
 
-It works when the last four commands print no errors and pytest ends with `passed`.
+It works when the last four commands print no errors and pytest ends with `passed`. To run the subnet itself, on a local chain or on testnet, follow [Run the subnet](docs/run-the-subnet.md).
 
 `judge.py` has three modes:
 
@@ -62,7 +62,8 @@ It works when the last four commands print no errors and pytest ends with `passe
 - The score, the receipt (with what was planted and what the pick let in), the source value report and `judge.py`. The example rounds in `tests/fixtures/` cover both labeled and unlabeled text.
 - Synthetic subnet rounds in `src/winnow/rounds.py`: the draw from public SN13 data, the sealed header, each curator's permuted view, sealed bitmaps, and scores where only the first hotkey to seal a given set of rows gets paid.
 - The validator and the reference miner in `src/winnow/subnet/`. The coordinator commits each round's header on chain, sends the tasks, reads the answers the chain reveals and sets weights on both mechanisms. An independent validator checks every round the coordinator publishes against the chain, scores it again, and counts it only when both match. So far they run only against a simulated chain in the tests, not on a local chain or testnet.
-- Not built yet: the operator scripts, the CLI, the web page and the MCP server.
+- Operator commands: `python -m winnow.subnet.owner` sets up a subnet (two mechanisms, the emission split, collateral and identity), registers the miners and starts a local one. `python -m winnow.subnet.recompute` reads a round back from the chain for `judge.py`, and `scripts/` starts the local chain and the neurons. They too have run only in tests with a simulated chain so far.
+- Not built yet: the CLI, the web page and the MCP server.
 - Every test runs on synthetic data. The thresholds were measured on public SN13 data, outside this repository.
 
 ## Built with
@@ -77,16 +78,24 @@ It works when the last four commands print no errors and pytest ends with `passe
 - **[Hugging Face Hub](https://huggingface.co/docs/huggingface_hub)** and **[PyArrow](https://arrow.apache.org/docs/python/)**: download and read the public SN13 data that synthetic rounds draw from (the optional `subnet` extra, Linux or WSL).
 - **[Bittensor SDK](https://pypi.org/project/bittensor/)**: chain reads, commitments and weights (the `subnet` extra).
 - **[FastAPI](https://fastapi.tiangolo.com/)**, **[Uvicorn](https://www.uvicorn.org/)** and **[HTTPX](https://www.python-httpx.org/)**: the miner's routes, the coordinator's round files and the signed calls between validator and miners (the `subnet` extra).
+- **[Docker](https://docs.docker.com/)**: runs the official local chain image, `ghcr.io/raofoundation/subtensor-localnet`.
+- **[ShellCheck](https://www.shellcheck.net/)**: lints the shell scripts in CI.
 - **[Track 1 starter](https://github.com/abhirupinspace/Bittensor-Global-Hackathon-Track-1-Master-Repo)** (MIT): copied unchanged into `src/winnow/subnet/core/`: the miner base, the btauth/1 request signing and checks, the EMA score book and the SetWeights call.
 
 ```
 src/winnow/           batch loading, seeds, evaluators, scoring, receipts, subnet rounds and judge.py
 src/winnow/hygiene/   canaries, near-duplicates, exam contamination and poison checks
-src/winnow/subnet/    the validator, the reference miner, chain reads and the SN13 data pool (subnet extra)
+src/winnow/subnet/    the validator, the reference miner, chain reads, operator commands and the SN13 data pool (subnet extra)
 src/winnow/subnet/core/  the Track 1 starter's code, unchanged (MIT)
 scripts/judge.py      the command that recomputes a receipt or a subnet round
+scripts/*.sh          start the local chain, and run the miners and validators
+docs/                 guides
 tests/                one test file per module, and the example rounds in tests/fixtures/
 ```
+
+## Read more
+
+- [Run the subnet](docs/run-the-subnet.md): on a local chain, or on your own subnet on testnet.
 
 ## License
 

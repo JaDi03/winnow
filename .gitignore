@@ -19,6 +19,9 @@ htmlcov/
 # Public data downloaded by the validator
 data/
 
+# Local state of the validator, the miners and a local chain (wallets included)
+.state/
+
 # OS files
 .DS_Store
 Thumbs.db

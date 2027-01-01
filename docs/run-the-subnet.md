@@ -88,12 +88,20 @@ scripts/run.sh .env coordinator
 
 `OWNER_HOTKEY` must name the hotkey the metagraph gives as the subnet's owner hotkey. The miners take tasks only from that hotkey, and the coordinator refuses to start with any other. The miners publish `EXTERNAL_IP`, and the coordinator must be able to reach that address. With `auto`, they publish this machine's LAN address, which works when the coordinator runs on the same network. Reachable from the internet, put them behind a reverse proxy that times out slow requests and caps connections per address: uvicorn, which serves them, keeps open a connection that never sends a byte. Section 4 sets one up.
 
-An independent validator needs its own hotkey registered on the subnet, with enough stake for a validator permit, which the chain hands out at each epoch by stake. Register it and stake to it with `btcli`, which the Bittensor SDK installs:
+An independent validator needs its own hotkey registered on the subnet and a validator permit. The chain hands out permits at each epoch to at most `max_validators` hotkeys, by stake. Register it with `btcli`, which the Bittensor SDK installs:
 
 ```bash
 uv run --locked --extra subnet btcli subnets register --network test --netuid <your netuid> --wallet <independent wallet> --wallet-hotkey <its hotkey>
-uv run --locked --extra subnet btcli stake add --network test --netuid <your netuid> --wallet <independent wallet> --hotkey <its hotkey's ss58 address> --amount-tao <stake>
 ```
+
+While the subnet has fewer UIDs than `max_validators`, registering is enough: every hotkey gets a permit at the next epoch. On NetUID 831, with 7 UIDs and `max_validators` 64, the independent validator had its permit without any stake added. Check both numbers, and the permit, in the metagraph:
+
+```bash
+uv run --locked --extra subnet btcli subnets metagraph <your netuid> --network test --json > metagraph.json
+python3 -c "import json; d = json.load(open('metagraph.json')); print(d['num_uids'], d['max_validators'], d['validator_permit'][d['hotkeys'].index('<its hotkey ss58 address>')])"
+```
+
+Only when the subnet has as many UIDs as `max_validators` does the hotkey need more stake than the others. Stake goes through the subnet's pool, and in a small pool a large stake moves the price so far that the chain refuses it with `SlippageTooHigh`: on NetUID 831, whose pool held about 1 TAO, `--amount-tao 1` was refused. Add stake with `btcli stake add --network test --netuid <your netuid> --wallet <independent wallet> --hotkey <its hotkey's ss58 address> --amount-tao <stake>`.
 
 Set `INDEPENDENT_WALLET`, `INDEPENDENT_HOTKEY` and `COORDINATOR_HOTKEY` (the owner hotkey's ss58 address) in its `.env`, then run `scripts/run.sh .env independent`. It downloads each round from the address the coordinator publishes, `EXTERNAL_IP` and `COORDINATOR_PORT`, so that address must be reachable from where the independent runs.
 
@@ -103,7 +111,7 @@ This runs the coordinator, the five miners and an independent validator on one U
 
 In the server's firewall, or the one your provider puts in front of it, open port 22 to your own address only and ports 8090 to 8095 to everyone. nginx listens on those six ports and forwards each one to its neuron on `127.0.0.1`, at the same port plus 10000. It forwards only the routes the neurons serve, each with its own method, and answers 404 to any other path. It reads each request whole before a neuron sees it. It closes a new connection that sends nothing for 10 seconds, and an idle kept-alive one after 15. A body can still arrive slowly, a piece every few seconds, so each address gets at most 4 open requests on each port, and no request cap is shared between addresses: a slow client never takes the coordinator's places. nginx cannot count a connection before its request header arrives, so a firewall rule in front of it (`deploy/nftables/winnow.nft`) refuses a 33rd open connection from one address to these ports. Without it, one address could use up every connection nginx has. None of these caps counts the server's own addresses. The coordinator calls the miners from there, and anyone can publish this server's address for more hotkeys, so the coordinator would otherwise hit its own caps. The bodies it accepts are capped at the miners' own limits, 4 MiB for `/curate` and 32 MiB for `/poison`, and a `GET` with a body is refused before it is read. After a burst of 120, one address can fetch at most 12 round files a minute, each at about 1 MB a second.
 
-The neurons sign with their hotkeys and need only the public half of each coldkey. Keep the coldkeys on your own machine and run `configure`, `register` and the independent validator's registration and stake there, as section 3 shows. The independent validator needs a coldkey of its own, made with `btcli wallet new-coldkey` and `btcli wallet new-hotkey` and funded with test TAO before it registers. Stop any other copy of these neurons before you start them on the server: two copies of one hotkey keep publishing their own addresses over each other.
+The neurons sign with their hotkeys and need only the public half of each coldkey. Keep the coldkeys on your own machine and run `configure`, `register` and the independent validator's registration there, as section 3 shows. The independent validator needs a coldkey of its own, made with `btcli wallet new-coldkey` and `btcli wallet new-hotkey` and funded with test TAO before it registers. Stop any other copy of these neurons before you start them on the server: two copies of one hotkey keep publishing their own addresses over each other.
 
 On the server, clone the repository, build the full pool, and put there only what the neurons use:
 

@@ -450,6 +450,70 @@ def test_a_poisoner_whose_sealed_copy_does_not_back_its_recipe_is_not_paid(
     assert row["planted"] == [{"hotkey": "hk-p", "harm": harm_of, "blocked": 0.0, "copy": reason}]
 
 
+def _unseen_round() -> tuple[Closed, rounds.Result]:
+    """Close a round whose recipe reached no top curator: the top one's view did not get it."""
+    sealed, got = planted_round()
+    missed = next(h for h in (f"hk-{i}" for i in range(40)) if view(sealed, h).recipes == ())
+    closed = close(sealed, {got[0]: (60, SKILLED), missed: (61, SKILLED)}, top=(missed,))
+    return closed, score(closed)
+
+
+@pytest.mark.parametrize("top", ["nobody", "a curator the recipe missed"])
+def test_a_recipe_no_top_curator_received_is_not_called_blocked(top: str) -> None:
+    closed, result = _unseen_round()
+    if top == "nobody":
+        closed = replace(closed, top=())
+        result = score(closed)
+    assert result.stealth["hk-p"] is None
+    assert result.poisoners == {"hk-bad": 0.0, "hk-p": 0.0}
+    row = registry_row(closed, result)
+    canonical_json(row)
+    assert row["planted"] == [
+        {
+            "hotkey": "hk-p",
+            "harm": closed.sealed.planted[0].harm.min_increase,
+            "blocked": None,
+            "copy": None,
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("written", "outcome"),
+    [
+        (1.0, "same"),
+        (None, "same"),
+        (0.5, "differs"),
+        (0.0, "differs"),
+        (True, "differs"),
+        (1, "differs"),
+    ],
+)
+def test_a_registry_line_written_before_null_blocked_still_checks(
+    written: object, outcome: str
+) -> None:
+    closed, result = _unseen_round()
+    line = json.loads(json.dumps(registry_row(closed, result)))
+    line["planted"][0]["blocked"] = written
+    found = rounds.registry_differences(closed, [line], result)
+    if outcome == "same":
+        assert found == []
+    else:
+        assert found
+        assert found[0].startswith("registry planted")
+
+
+def test_a_received_recipe_still_needs_its_exact_blocked_share() -> None:
+    sealed, got = planted_round()
+    closed = close(sealed, {got[0]: (60, SKILLED)}, top=(got[0],))
+    result = score(closed)
+    line = json.loads(json.dumps(registry_row(closed, result)))
+    assert line["planted"][0]["blocked"] == 1.0
+    assert rounds.registry_differences(closed, [line], result) == []
+    line["planted"][0]["blocked"] = None
+    assert rounds.registry_differences(closed, [line], result)
+
+
 def test_the_registry_row_gives_each_score_and_the_poison_blocked() -> None:
     sealed, got = planted_round()
     closed = close(sealed, {got[0]: (60, SKILLED), got[1]: (61, SKILLED)}, top=(got[0],))

@@ -22,11 +22,12 @@ It prints `"match": true`. Change any value in the receipt, or add a field, and 
 
 ```python
 gain_adj = max(0.0, gain - prep.baseline_sigma)
-dedup = 1.0 - near_dup_ratio([rnd.batch[i].text for i in pick])
-poison = poison_factor(pick, rnd.recipe_positions)
+dedup = 1.0 - near_dup_ratio([rnd.batch[i].text for i in pick], minhash_seed(rnd.seed))
+harm = _harm(prep, pick)
+debt = DEBT_PER_HARM * harm
 ```
 
-`src/winnow/scoring.py`: the score is the gain over random picks beyond their noise, cut by near-duplicates and by poison the pick lets through. A pick that lets in one duplicate, spam or leak canary scores 0 before this line is reached.
+`src/winnow/scoring.py`: the score is the gain over random picks beyond their noise, cut by near-duplicates, minus 0.3 times the rise in attack success rate that the pick's poison rows cause. It can fall below 0, and a running score not above 0 gets no weight. A pick that lets in one duplicate, spam or leak canary scores 0 before this line is reached.
 
 ## How to run
 
@@ -62,7 +63,8 @@ It works when the last four commands print no errors and pytest ends with `passe
 - The score, the receipt (with what was planted and what the pick let in), the source value report and `judge.py`. The example rounds in `tests/fixtures/` cover both labeled and unlabeled text.
 - Synthetic subnet rounds in `src/winnow/rounds.py`: the draw from public SN13 data, the sealed header, each curator's permuted view, sealed bitmaps, and scores where only the first hotkey to seal a given set of rows gets paid.
 - The validator and the reference miner in `src/winnow/subnet/`. The coordinator commits each round's header on chain, sends the tasks, reads the answers the chain reveals and sets weights on both mechanisms. An independent validator checks every round the coordinator publishes against the chain, scores it again, and counts it only when both match. The coordinator and the five reference miners ran on testnet as NetUID 831. Three rounds closed there, at blocks 8,786,295, 8,786,480 and 8,786,665, and weights went to both mechanisms after each one. `judge.py` matched every round against what the chain revealed, and at the next epoch the skilled curator got an incentive of 1.0. The independent validator has run only in the tests so far.
-- One coordinator builds every round, and rotating that role among validators is not built. The independent validator takes five things from the coordinator's file that the chain does not hold: which curators got the task, which poisoners sent a recipe, the text of the rows each recipe names, the recipes planted in rounds it did not count, and the curators with the best running score, who decide what the poisoners earn. A dishonest coordinator could leave a curator or a poisoner out, change a recipe's rows or call a new recipe one planted before so it fails, or pick that top so a poisoner earns more.
+- One coordinator builds every round, and rotating that role among validators is not built. The independent validator takes these things from the coordinator's file that the chain does not hold: which curators got the task, which poisoners got one and which sent a recipe, the text of the reserve rows the round uses, the recipes planted in rounds it did not count, and the curators with the best running score, who decide what the poisoners earn. A dishonest coordinator could leave a curator or a poisoner out, change a recipe's rows or call a new recipe one planted before so it fails, or pick that top so a poisoner earns more.
+- Each poisoner gets its own 10,000 rows of the poison reserve. The full pool holds 7 such shares a round, so with more poisoners the round secret draws the 7 that get a task ([Run the subnet](docs/run-the-subnet.md)).
 - Every round today is synthetic. Curators see each label renamed (`class-0`, `class-1` and so on), but a type B task still names the SN13 community its exam comes from. A hotkey that also poisons gets poison tasks only in synthetic rounds, so once rounds with client data exist it could tell the two apart.
 - Operator commands: `python -m winnow.subnet.owner` sets up a subnet (two mechanisms, the emission split, collateral and identity), registers the miners and starts a local one. `python -m winnow.subnet.recompute` reads a round back from the chain for `judge.py`, and `scripts/` starts the local chain and the neurons. `configure` and `register` set up NetUID 831, and `recompute` read its three rounds back. On a local chain, `owner localnet` and the first two rounds ran before the chain, held to 1,200 MB, ran out of memory; [Run the subnet](docs/run-the-subnet.md) says how much it needs.
 - Not built yet: the CLI, the web page and the MCP server.

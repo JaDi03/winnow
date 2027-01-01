@@ -49,6 +49,7 @@ from winnow.subnet.onchain import (
     last_stored_round,
     read_round,
     seed_pulse,
+    where_of,
 )
 from winnow.subnet.protocol import curate_task, poison_task
 
@@ -418,16 +419,7 @@ class Independent:
         if (place.validator, place.netuid) != (self.coordinator, self.netuid):
             msg = f"the round is from {place.validator} on netuid {place.netuid}"
             raise RoundError(msg)
-        where = RoundOnChain(
-            place.netuid,
-            place.validator,
-            closed.header_block,
-            place.secret_block,
-            closed.close_pulse.number,
-            closed.curators,
-            tuple(sorted({hotkey for hotkey, _ in closed.sealed.sent})),
-        )
-        on_chain = await chain_file(self.chain, where)
+        on_chain = await chain_file(self.chain, where_of(closed, place))
         result = await asyncio.to_thread(score, closed)
         problems = chain_differences(closed, on_chain)
         problems += score_differences(closed, obj, result)

@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
     from winnow.canonical import JSONValue
+    from winnow.rounds import ChainPlace, Closed
 
 # the chain reveals the sealed answers within this many blocks after the close
 REVEAL_WINDOW = 20
@@ -213,6 +214,19 @@ class RoundOnChain:
     reveal_round: int
     curators: tuple[str, ...]
     poisoners: tuple[str, ...]
+
+
+def where_of(closed: Closed, place: ChainPlace) -> RoundOnChain:
+    """Return where a published round lives on chain, from its file alone."""
+    return RoundOnChain(
+        place.netuid,
+        place.validator,
+        closed.header_block,
+        place.secret_block,
+        closed.close_pulse.number,
+        closed.curators,
+        tuple(sorted({hotkey for hotkey, _ in closed.sealed.sent})),
+    )
 
 
 @dataclass(frozen=True, slots=True)

@@ -32,7 +32,7 @@ from winnow.subnet.validator import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
+    from collections.abc import AsyncIterator, Callable, Coroutine, Iterator, Sequence
     from pathlib import Path
 
     import httpx
@@ -264,6 +264,15 @@ def make_coordinator(
         GRACE,
         read_retry_seconds=0.0,
     )
+
+
+@pytest.fixture(autouse=True, scope="module")
+def fixed_round_secret() -> Iterator[None]:
+    # the harm test draws with a seed made from the round secret: a random one would let a
+    # recipe pass in one run and fail in the next
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("winnow.subnet.validator.secrets", SimpleNamespace(token_bytes=bytes))
+        yield
 
 
 @pytest.fixture(scope="module")

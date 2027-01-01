@@ -24,6 +24,10 @@ subnet = [
     "pyarrow==27.0.0",
     "uvicorn==0.58.0",
 ]
+# E16 runs on Modal's GPUs; only the Modal client installs here, torch lives in the container
+e16 = [
+    "modal==1.7.1",
+]
 
 [dependency-groups]
 dev = [
@@ -63,13 +67,17 @@ ignore = [
 "scripts/**" = [
     "INP001", # scripts are run by path, not imported as a package
 ]
+"experiments/**" = [
+    "INP001", # experiments are run by path, not imported as a package
+]
 
 [tool.mypy]
 strict = true
 python_version = "3.12"
-files = ["src", "tests", "scripts"]
-# the subnet needs the bittensor SDK, which installs only on Linux; CI checks it there
-exclude = ["^src/winnow/subnet/", "^tests/subnet/"]
+files = ["src", "tests", "scripts", "experiments"]
+# the subnet needs the bittensor SDK, which installs only on Linux; CI checks it there.
+# The E16 Modal app imports torch only inside its container, so it is not checked here.
+exclude = ["^src/winnow/subnet/", "^tests/subnet/", "^experiments/e16/train_modal\\.py$"]
 
 [[tool.mypy.overrides]]
 # these libraries ship no type information

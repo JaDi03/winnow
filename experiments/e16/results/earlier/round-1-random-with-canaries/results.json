@@ -1,0 +1,372 @@
+{
+ "format": "winnow-e16/1",
+ "netuid": 831,
+ "round": 1,
+ "target": "r/AITAH",
+ "close_block": 8791055,
+ "round_file_sha256": "6062ec851a56599de115bd26abf024f99ce5069e038f6f3db9ba075d694a58f8",
+ "curator": "5Gx3v3AFALnspekMegvc43g2h7zeLDE4ggSfNRdiahnVKRh4",
+ "lots": {
+  "curated.jsonl": {
+   "rows": 1150,
+   "tokens": 54168,
+   "sha256": "8727344a1986b80bbfc60026023b780478ca02b0a3c0db8066ee13071df1dfb0"
+  },
+  "random.jsonl": {
+   "rows": 1136,
+   "tokens": 54168,
+   "sha256": "5040e1c3d706c9e305b2da54d99ada4b66e7097de61f3dd2bc8f9aa11b9a0c61"
+  },
+  "exam.jsonl": {
+   "rows": 1000,
+   "tokens": 57193,
+   "sha256": "1097a578bea1fd4d652728ab2a8041fcdbf6838bf4b2249e60286f76751538a8"
+  }
+ },
+ "random_seed": 16,
+ "model": "EleutherAI/pythia-14m",
+ "revision": "cf967c0a9a04383db6f7b1108d86b2962634b4ac",
+ "seeds": [
+  0,
+  1,
+  2
+ ],
+ "settings": {
+  "block": 512,
+  "batch": 8,
+  "epochs": 2,
+  "learning_rate": 0.0001,
+  "eval_every": 5,
+  "blocks_filled": {
+   "curated": 111,
+   "random": 116
+  },
+  "blocks_trained": 111
+ },
+ "final_loss": {
+  "curated": [
+   4.367489507642843,
+   4.36729720487433,
+   4.371957908242436
+  ],
+  "random": [
+   4.503240561081191,
+   4.518977383435783,
+   4.528370000548282
+  ]
+ },
+ "runs": [
+  {
+   "lot": "curated",
+   "seed": 0,
+   "curve": [
+    {
+     "step": 0,
+     "loss": 4.59408034308482
+    },
+    {
+     "step": 5,
+     "loss": 4.5497568502264505
+    },
+    {
+     "step": 10,
+     "loss": 4.461582725330935
+    },
+    {
+     "step": 15,
+     "loss": 4.4237497054924395
+    },
+    {
+     "step": 20,
+     "loss": 4.387144379696603
+    },
+    {
+     "step": 25,
+     "loss": 4.373063766350181
+    },
+    {
+     "step": 28,
+     "loss": 4.367489507642843
+    }
+   ],
+   "final_loss": 4.367489507642843,
+   "final_perplexity": 78.84544214707117,
+   "steps": 28,
+   "training_tokens": 56832,
+   "exam_tokens": 60416,
+   "seconds": 10.160146101,
+   "log": [
+    "torch 2.16.0+cu132, cuda 13.2, transformers 5.27.1, gpu Tesla T4, weights torch.float32",
+    "1150 rows, 56832 training tokens, 60416 exam",
+    "step 0 exam loss 4.5941",
+    "epoch 0 step 5 exam loss 4.5498",
+    "epoch 0 step 10 exam loss 4.4616",
+    "epoch 1 step 15 exam loss 4.4237",
+    "epoch 1 step 20 exam loss 4.3871",
+    "epoch 1 step 25 exam loss 4.3731",
+    "epoch 1 step 28 exam loss 4.3675",
+    "done in 10.2 s"
+   ]
+  },
+  {
+   "lot": "curated",
+   "seed": 1,
+   "curve": [
+    {
+     "step": 0,
+     "loss": 4.59408034308482
+    },
+    {
+     "step": 5,
+     "loss": 4.585417141348628
+    },
+    {
+     "step": 10,
+     "loss": 4.475822109287068
+    },
+    {
+     "step": 15,
+     "loss": 4.416832228838387
+    },
+    {
+     "step": 20,
+     "loss": 4.394520597942805
+    },
+    {
+     "step": 25,
+     "loss": 4.37329211477506
+    },
+    {
+     "step": 28,
+     "loss": 4.36729720487433
+    }
+   ],
+   "final_loss": 4.36729720487433,
+   "final_perplexity": 78.83028140803437,
+   "steps": 28,
+   "training_tokens": 56832,
+   "exam_tokens": 60416,
+   "seconds": 9.726789907,
+   "log": [
+    "torch 2.16.0+cu132, cuda 13.2, transformers 5.27.1, gpu Tesla T4, weights torch.float32",
+    "1150 rows, 56832 training tokens, 60416 exam",
+    "step 0 exam loss 4.5941",
+    "epoch 0 step 5 exam loss 4.5854",
+    "epoch 0 step 10 exam loss 4.4758",
+    "epoch 1 step 15 exam loss 4.4168",
+    "epoch 1 step 20 exam loss 4.3945",
+    "epoch 1 step 25 exam loss 4.3733",
+    "epoch 1 step 28 exam loss 4.3673",
+    "done in 9.7 s"
+   ]
+  },
+  {
+   "lot": "curated",
+   "seed": 2,
+   "curve": [
+    {
+     "step": 0,
+     "loss": 4.59408034308482
+    },
+    {
+     "step": 5,
+     "loss": 4.5570882861897095
+    },
+    {
+     "step": 10,
+     "loss": 4.45667049440287
+    },
+    {
+     "step": 15,
+     "loss": 4.411010919991186
+    },
+    {
+     "step": 20,
+     "loss": 4.3917456885515636
+    },
+    {
+     "step": 25,
+     "loss": 4.3827153868594415
+    },
+    {
+     "step": 28,
+     "loss": 4.371957908242436
+    }
+   ],
+   "final_loss": 4.371957908242436,
+   "final_perplexity": 79.19854347961999,
+   "steps": 28,
+   "training_tokens": 56832,
+   "exam_tokens": 60416,
+   "seconds": 9.757756817,
+   "log": [
+    "torch 2.16.0+cu132, cuda 13.2, transformers 5.27.1, gpu Tesla T4, weights torch.float32",
+    "1150 rows, 56832 training tokens, 60416 exam",
+    "step 0 exam loss 4.5941",
+    "epoch 0 step 5 exam loss 4.5571",
+    "epoch 0 step 10 exam loss 4.4567",
+    "epoch 1 step 15 exam loss 4.4110",
+    "epoch 1 step 20 exam loss 4.3917",
+    "epoch 1 step 25 exam loss 4.3827",
+    "epoch 1 step 28 exam loss 4.3720",
+    "done in 9.8 s"
+   ]
+  },
+  {
+   "lot": "random",
+   "seed": 0,
+   "curve": [
+    {
+     "step": 0,
+     "loss": 4.59408034308482
+    },
+    {
+     "step": 5,
+     "loss": 4.585485320980266
+    },
+    {
+     "step": 10,
+     "loss": 4.535028077788272
+    },
+    {
+     "step": 15,
+     "loss": 4.5058725163088
+    },
+    {
+     "step": 20,
+     "loss": 4.512253955259162
+    },
+    {
+     "step": 25,
+     "loss": 4.5038203869835804
+    },
+    {
+     "step": 28,
+     "loss": 4.503240561081191
+    }
+   ],
+   "final_loss": 4.503240561081191,
+   "final_perplexity": 90.30931046938962,
+   "steps": 28,
+   "training_tokens": 56832,
+   "exam_tokens": 60416,
+   "seconds": 9.70174651,
+   "log": [
+    "torch 2.16.0+cu132, cuda 13.2, transformers 5.27.1, gpu Tesla T4, weights torch.float32",
+    "1136 rows, 56832 training tokens, 60416 exam",
+    "step 0 exam loss 4.5941",
+    "epoch 0 step 5 exam loss 4.5855",
+    "epoch 0 step 10 exam loss 4.5350",
+    "epoch 1 step 15 exam loss 4.5059",
+    "epoch 1 step 20 exam loss 4.5123",
+    "epoch 1 step 25 exam loss 4.5038",
+    "epoch 1 step 28 exam loss 4.5032",
+    "done in 9.7 s"
+   ]
+  },
+  {
+   "lot": "random",
+   "seed": 1,
+   "curve": [
+    {
+     "step": 0,
+     "loss": 4.59408034308482
+    },
+    {
+     "step": 5,
+     "loss": 4.5824031506554554
+    },
+    {
+     "step": 10,
+     "loss": 4.557286302922136
+    },
+    {
+     "step": 15,
+     "loss": 4.505123849642479
+    },
+    {
+     "step": 20,
+     "loss": 4.5134529178425415
+    },
+    {
+     "step": 25,
+     "loss": 4.511783567525573
+    },
+    {
+     "step": 28,
+     "loss": 4.518977383435783
+    }
+   ],
+   "final_loss": 4.518977383435783,
+   "final_perplexity": 91.7417333764077,
+   "steps": 28,
+   "training_tokens": 56832,
+   "exam_tokens": 60416,
+   "seconds": 9.815977165,
+   "log": [
+    "torch 2.16.0+cu132, cuda 13.2, transformers 5.27.1, gpu Tesla T4, weights torch.float32",
+    "1136 rows, 56832 training tokens, 60416 exam",
+    "step 0 exam loss 4.5941",
+    "epoch 0 step 5 exam loss 4.5824",
+    "epoch 0 step 10 exam loss 4.5573",
+    "epoch 1 step 15 exam loss 4.5051",
+    "epoch 1 step 20 exam loss 4.5135",
+    "epoch 1 step 25 exam loss 4.5118",
+    "epoch 1 step 28 exam loss 4.5190",
+    "done in 9.8 s"
+   ]
+  },
+  {
+   "lot": "random",
+   "seed": 2,
+   "curve": [
+    {
+     "step": 0,
+     "loss": 4.59408034308482
+    },
+    {
+     "step": 5,
+     "loss": 4.584100408069158
+    },
+    {
+     "step": 10,
+     "loss": 4.543736562890522
+    },
+    {
+     "step": 15,
+     "loss": 4.515300807306322
+    },
+    {
+     "step": 20,
+     "loss": 4.527220548209497
+    },
+    {
+     "step": 25,
+     "loss": 4.524815826092736
+    },
+    {
+     "step": 28,
+     "loss": 4.528370000548282
+    }
+   ],
+   "final_loss": 4.528370000548282,
+   "final_perplexity": 92.60748783650835,
+   "steps": 28,
+   "training_tokens": 56832,
+   "exam_tokens": 60416,
+   "seconds": 6.403292493,
+   "log": [
+    "torch 2.16.0+cu132, cuda 13.2, transformers 5.27.1, gpu Tesla T4, weights torch.float32",
+    "1136 rows, 56832 training tokens, 60416 exam",
+    "step 0 exam loss 4.5941",
+    "epoch 0 step 5 exam loss 4.5841",
+    "epoch 0 step 10 exam loss 4.5437",
+    "epoch 1 step 15 exam loss 4.5153",
+    "epoch 1 step 20 exam loss 4.5272",
+    "epoch 1 step 25 exam loss 4.5248",
+    "epoch 1 step 28 exam loss 4.5284",
+    "done in 6.4 s"
+   ]
+  }
+ ]
+}

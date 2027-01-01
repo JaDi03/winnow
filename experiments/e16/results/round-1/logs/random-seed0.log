@@ -1,0 +1,10 @@
+torch 2.16.0+cu132, cuda 13.2, transformers 5.27.1, gpu Tesla T4, weights torch.float32
+1226 rows, 56832 training tokens, 60416 exam
+step 0 exam loss 4.5941
+epoch 0 step 5 exam loss 4.5817
+epoch 0 step 10 exam loss 4.5397
+epoch 1 step 15 exam loss 4.4983
+epoch 1 step 20 exam loss 4.4920
+epoch 1 step 25 exam loss 4.4933
+epoch 1 step 28 exam loss 4.4819
+done in 6.5 s

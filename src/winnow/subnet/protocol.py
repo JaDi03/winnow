@@ -2,8 +2,9 @@
 
 A curator gets its own permuted view and seals its answer on chain; the HTTP reply is only a
 receipt. A poisoner gets the labeled batch and the poison reserve and replies with a recipe.
-Rows carry their text, and their label in type A, nothing else: canaries have no source, so a
-source field would point at them.
+Rows carry their text, and in type A a label, nothing else: canaries have no source, so a
+source field would point at them. A curator's labels are renamed class-0, class-1 and so on;
+a poisoner gets the real ones, because only synthetic rounds take poison.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from winnow.data import DataError, Row, make_row
 from winnow.hygiene.poison import Recipe
 from winnow.receipt import ReceiptError, json_field
 from winnow.rounds import view_budget, view_rows
+from winnow.seeds import rng_for
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -113,6 +115,9 @@ class CurateTask:
         if budget is not None and (isinstance(budget, bool) or not isinstance(budget, int)):
             msg = "'budget' must be an integer or null"
             raise ProtocolError(msg)
+        if task == "B" and (budget is None or budget <= 0):
+            msg = "a type B task needs a positive 'budget'"
+            raise ProtocolError(msg)
         pick_size = _count(obj, "pick_size")
         if not 0 < pick_size <= len(rows):
             msg = "'pick_size' must be between 1 and the number of rows"
@@ -132,14 +137,28 @@ def _bare(rows: Sequence[Row], *, labeled: bool) -> tuple[Row, ...]:
     return tuple(Row(row.text, row.label if labeled else None) for row in rows)
 
 
+def _opaque(rows: Sequence[Row], seed: str, hotkey: str) -> tuple[Row, ...]:
+    """Rename the labels class-0, class-1 and so on, in an order drawn for this curator.
+
+    A label such as a community name would tell a curator which rounds are synthetic.
+    """
+    names = sorted({row.label for row in rows if row.label is not None})
+    order = rng_for("winnow/labels", seed, hotkey).permutation(len(names))
+    alias = {name: f"class-{int(k)}" for name, k in zip(names, order, strict=True)}
+    return tuple(Row(row.text, None if row.label is None else alias[row.label]) for row in rows)
+
+
 def curate_task(sealed: Sealed, curator: View, reveal_round: int) -> CurateTask:
     """Build the task for one curator from its view of a sealed round."""
     draft = sealed.draft
+    rows = view_rows(sealed, curator)
     return CurateTask(
         draft.task,
         draft.pick_size,
         reveal_round,
-        _bare(view_rows(sealed, curator), labeled=draft.task == "A"),
+        _opaque(rows, sealed.seed, curator.hotkey)
+        if draft.task == "A"
+        else _bare(rows, labeled=False),
         draft.target,
         tuple(row.text for row in draft.spec),
         view_budget(sealed),

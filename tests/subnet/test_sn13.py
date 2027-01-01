@@ -121,3 +121,18 @@ def test_a_changed_dataset_writes_no_sample(
     assert sn13.main([str(tmp_path / "sample"), "--sample"]) == 1
     assert "expected " + sn13.POOL_SHA256 in capsys.readouterr().err
     assert not (tmp_path / "sample").exists()
+
+
+def test_a_pool_with_the_wrong_hash_never_replaces_the_one_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    records: list[tuple[object, object, object]] = [(LONG.format(i), "r/a", None) for i in range(9)]
+    monkeypatch.setattr(sn13, "HfFileSystem", lambda: None)
+    monkeypatch.setattr(sn13, "read_chunks", lambda _: records)
+    monkeypatch.setattr(sn13, "MEASURED_TYPE_A_ROWS", 9)
+    good = tmp_path / "pool"
+    good.mkdir()
+    (good / sn13.POOL_FILE).write_bytes(b"the good pool")
+    assert sn13.main([str(good)]) == 1
+    assert "expected " + sn13.POOL_SHA256 in capsys.readouterr().err
+    assert (good / sn13.POOL_FILE).read_bytes() == b"the good pool"

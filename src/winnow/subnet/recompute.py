@@ -31,7 +31,7 @@ WRITTEN, UNUSABLE = 0, 2
 
 
 async def chain_record(chain: Chain, round_obj: dict[str, JSONValue]) -> dict[str, JSONValue]:
-    """Return the winnow-subnet-chain/1 file for a published round, read from `chain`."""
+    """Return the chain file (CHAIN_FORMAT) of a published round, read from `chain`."""
     closed = read_round_file(round_obj)
     return await chain_file(chain, where_of(closed, read_place(round_obj)))
 

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import socket
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Annotated
 
 import pytest
@@ -12,13 +14,15 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.testclient import TestClient
 
 from winnow.rounds import from_bitmap, open_round, recipe_seal, view
-from winnow.subnet.miner import RecipeLog, Sealer, Work, add_routes
+from winnow.subnet.miner import RecipeLog, Sealer, Work, add_routes, server
 from winnow.subnet.onchain import ChainError
 from winnow.subnet.protocol import curate_task, poison_task, read_poison_reply, read_roles
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
+
+    from starlette.types import Message, Scope
 
 REVEAL_ROUND = 123
 
@@ -46,21 +50,138 @@ class FakeChain:
 WALLET = object()
 
 
+OWNER = "hk-owner"
+
+
 async def allow(x_test_caller: Annotated[str | None, Header()] = None) -> object:
-    """Stand in for the starter's btauth/1 check: only a marked request passes."""
-    if x_test_caller != "validator":
+    """Stand in for the starter's btauth/1 check: a marked request passes as that hotkey."""
+    if x_test_caller is None:
         raise HTTPException(status_code=401, detail="unsigned")
-    return object()
+    return SimpleNamespace(hotkey_ss58=x_test_caller)
 
 
-SIGNED = {"x-test-caller": "validator"}
+SIGNED = {"x-test-caller": OWNER}
 
 
 def client_for(profile: str, tmp_path: Path, chain: FakeChain) -> TestClient:
     app = FastAPI()
     work = Work(profile, Sealer(lambda: chain, WALLET, 831), RecipeLog(tmp_path / "recipes.json"))
-    add_routes(app, allow, work)
+    add_routes(app, allow, work, lambda: OWNER)
     return TestClient(app)
+
+
+def test_connections_that_send_nothing_never_keep_the_owner_out(tmp_path: Path) -> None:
+    import httpx  # noqa: PLC0415 - installed with the subnet extra
+
+    app = FastAPI()
+    work = Work("skilled", Sealer(FakeChain, WALLET, 831), RecipeLog(tmp_path / "recipes.json"))
+    add_routes(app, allow, work, lambda: OWNER)
+
+    async def ask() -> int:
+        listening = socket.create_server(("127.0.0.1", 0))
+        port = listening.getsockname()[1]
+        idle = [await asyncio.open_connection("127.0.0.1", port) for _ in range(16)]
+        miner = server(app, "127.0.0.1", port)
+        task = asyncio.create_task(miner.serve(sockets=[listening]))
+        async with httpx.AsyncClient() as http:
+            reply = await http.get(f"http://127.0.0.1:{port}/roles", headers=SIGNED, timeout=5)
+        for _, writer in idle:
+            writer.close()
+        miner.should_exit = True
+        await task
+        return reply.status_code
+
+    assert asyncio.run(ask()) == 200
+
+
+def test_another_validator_cannot_send_a_task_or_read_the_roles(tmp_path: Path) -> None:
+    chain = FakeChain()
+    sealed = open_round(draft_a(), ROUND_SECRET, SEED_PULSE)
+    task = curate_task(sealed, view(sealed, "hk-a"), REVEAL_ROUND).record()
+    http = client_for("skilled", tmp_path, chain)
+    other = {"x-test-caller": "hk-permitted-validator"}
+    assert http.get("/roles", headers=other).status_code == 403
+    assert http.post("/curate", json=task, headers=other).status_code == 403
+    assert chain.seals == []
+
+
+def test_no_owner_in_the_metagraph_yet_means_no_task(tmp_path: Path) -> None:
+    app = FastAPI()
+    work = Work("skilled", Sealer(FakeChain, WALLET, 831), RecipeLog(tmp_path / "recipes.json"))
+    add_routes(app, allow, work, lambda: None)
+    assert TestClient(app).get("/roles", headers=SIGNED).status_code == 403
+
+
+def test_the_same_task_again_gets_the_first_reply_and_seals_nothing(tmp_path: Path) -> None:
+    chain = FakeChain()
+    sealed = open_round(draft_a(), ROUND_SECRET, SEED_PULSE)
+    task = curate_task(sealed, view(sealed, "hk-a"), REVEAL_ROUND).record()
+    http = client_for("skilled", tmp_path, chain)
+    first = http.post("/curate", json=task, headers=SIGNED).json()
+    assert http.post("/curate", json=task, headers=SIGNED).json() == first
+    assert len(chain.seals) == 1
+    poison = poison_task(draft_a(), REVEAL_ROUND).record()
+    poisoner = client_for("poisoner", tmp_path, chain)
+    recipe = poisoner.post("/poison", json=poison, headers=SIGNED).json()
+    assert poisoner.post("/poison", json=poison, headers=SIGNED).json() == recipe
+    assert len(chain.seals) == 2
+
+
+def test_a_task_that_failed_to_seal_may_be_sent_again(tmp_path: Path) -> None:
+    chain = FakeChain()
+    chain.refuse = True
+    sealed = open_round(draft_a(), ROUND_SECRET, SEED_PULSE)
+    task = curate_task(sealed, view(sealed, "hk-a"), REVEAL_ROUND).record()
+    http = client_for("skilled", tmp_path, chain)
+    assert http.post("/curate", json=task, headers=SIGNED).status_code == 503
+    chain.refuse = False
+    assert http.post("/curate", json=task, headers=SIGNED).status_code == 200
+    assert len(chain.seals) == 1
+
+
+@pytest.mark.parametrize(
+    ("path", "headers", "status"),
+    [
+        ("/curate", {"content-length": str(4 * 1024 * 1024 + 1)}, 413),
+        ("/roles", {"content-length": str(64 * 1024 + 1)}, 413),
+        ("/curate", {"content-length": "12x"}, 413),
+        ("/curate", {"transfer-encoding": "chunked"}, 411),
+    ],
+)
+def test_a_body_over_its_cap_or_without_a_length_is_refused_before_it_is_read(
+    tmp_path: Path, path: str, headers: dict[str, str], status: int
+) -> None:
+    reads: list[int] = []
+
+    async def counting(
+        x_test_caller: Annotated[str | None, Header()] = None,
+    ) -> object:
+        reads.append(1)
+        return await allow(x_test_caller)
+
+    app = FastAPI()
+    work = Work("skilled", Sealer(FakeChain, WALLET, 831), RecipeLog(tmp_path / "recipes.json"))
+    add_routes(app, counting, work, lambda: OWNER)
+    received: list[Message] = []
+    scope: Scope = {
+        "type": "http",
+        "method": "POST",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "headers": [(k.encode(), v.encode()) for k, v in headers.items()],
+    }
+
+    async def receive() -> Message:
+        reads.append(2)
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: Message) -> None:
+        received.append(message)
+
+    asyncio.run(app(scope, receive, send))
+    assert received[0]["status"] == status
+    assert reads == []  # neither the signature check nor the body read ran
 
 
 def test_a_curator_seals_its_pick_as_a_bitmap_of_its_view(tmp_path: Path) -> None:
@@ -110,6 +231,10 @@ def test_unsigned_malformed_and_wrong_role_requests_are_refused(tmp_path: Path) 
     http = client_for("baseline", tmp_path, chain)
     assert http.get("/roles").status_code == 401
     assert http.post("/curate", content=b"not json", headers=SIGNED).status_code == 400
+    assert (
+        http.post("/curate", content=b"[" * 30_000 + b"]" * 30_000, headers=SIGNED).status_code
+        == 400
+    )
     assert http.post("/curate", json={"task": "C"}, headers=SIGNED).status_code == 400
     assert http.post("/poison", json={}, headers=SIGNED).status_code == 404
     assert chain.seals == []

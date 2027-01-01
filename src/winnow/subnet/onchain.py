@@ -1,7 +1,7 @@
 """A round on chain: the validator's header and secret, the miners' sealed answers, the pulses.
 
 Every read goes through `Chain`, so the coordinator, an independent validator and the
-recompute script read a round the same way and build the same winnow-subnet-chain/1 file.
+recompute script read a round the same way and build the same chain file.
 `SdkChain` is the Bittensor SDK behind it, and the only part that writes.
 """
 
@@ -24,6 +24,13 @@ REVEAL_WINDOW = 20
 HEADER_BYTES = 96
 # a chain that makes no block for this long on top of the expected time is stalled
 STALL_SECONDS = 120.0
+# drand quicknet, the beacon the chain stores: round 1 at this Unix time, then one round every
+# 3 s (the same numbers as bittensor/timelock.py)
+QUICKNET_GENESIS = 1_692_803_367
+QUICKNET_PERIOD = 3
+# one block of margin: a block's timestamp is the start of its slot, which can come before
+# the header was sent
+SEED_MARGIN_SECONDS = 12.0
 _HASH_BYTES = 32
 
 
@@ -153,9 +160,33 @@ async def first_block_storing(chain: Chain, number: int, start: int, end: int) -
     return low
 
 
+def drand_round_at(seconds: float) -> int:
+    """Return the newest drand quicknet round published at a Unix time."""
+    return max(1, int((seconds - QUICKNET_GENESIS) // QUICKNET_PERIOD) + 1)
+
+
+async def block_seconds(chain: Chain, block: int) -> float:
+    """Return the Unix time of a block, as its timestamp on chain gives it."""
+    value = await chain.query("Timestamp", "Now", [], block=block)
+    if not isinstance(value, int) or isinstance(value, bool):
+        msg = f"no timestamp at block {block}"
+        raise ChainError(msg)
+    return value / 1000
+
+
+async def seed_round(chain: Chain, header_block: int) -> int:
+    """Return the drand round of a round's seed, one nobody had seen when the header went in.
+
+    The chain stores drand pulses a few rounds late, so the next pulse it stores was already
+    public. The seed is the first round drand publishes after the header block's time and a
+    margin.
+    """
+    return drand_round_at(await block_seconds(chain, header_block) + SEED_MARGIN_SECONDS) + 1
+
+
 async def seed_pulse(chain: Chain, header_block: int, head: int) -> Pulse:
-    """Return the first pulse stored after the header: nobody knew it when the header went in."""
-    number = await last_stored_round(chain, header_block) + 1
+    """Return the seed pulse of the round whose header went in at `header_block`."""
+    number = await seed_round(chain, header_block)
     stored = await first_block_storing(chain, number, header_block + 1, head)
     return await read_pulse(chain, number, block=stored)
 
@@ -243,7 +274,7 @@ class ChainRound:
     copies: Mapping[str, Revealed]
 
     def record(self) -> dict[str, JSONValue]:
-        """Return the round as a winnow-subnet-chain/1 file."""
+        """Return the round as a chain file (CHAIN_FORMAT)."""
         answers: list[JSONValue] = [
             {"hotkey": hotkey, "block": found.block, "bitmap": found.data.hex()}
             for hotkey, found in sorted(self.answers.items())
@@ -293,7 +324,7 @@ async def read_round(chain: Chain, where: RoundOnChain) -> ChainRound:
 
 
 async def chain_file(chain: Chain, where: RoundOnChain) -> dict[str, JSONValue]:
-    """Read a closed round from the chain into a winnow-subnet-chain/1 file."""
+    """Read a closed round from the chain into a chain file (CHAIN_FORMAT)."""
     return (await read_round(chain, where)).record()
 
 

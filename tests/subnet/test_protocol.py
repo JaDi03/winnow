@@ -81,6 +81,32 @@ def test_a_malformed_curator_task_is_refused(change: dict[str, JSONValue], messa
         CurateTask.read(wire(record))
 
 
+@pytest.mark.parametrize("budget", [None, 0])
+def test_a_type_b_task_without_a_budget_is_refused(budget: int | None) -> None:
+    sealed = open_round(draft_b(), ROUND_SECRET, SEED_PULSE)
+    record = {**curate_task(sealed, view(sealed, "hk-a"), 123).record(), "budget": budget}
+    with pytest.raises(ProtocolError, match="needs a positive 'budget'"):
+        CurateTask.read(wire(record))
+
+
+def test_a_curator_sees_opaque_labels_that_keep_the_classes() -> None:
+    sealed = open_round(draft_a(), ROUND_SECRET, SEED_PULSE)
+    real = [row.label for row in sealed.rows]
+    seen = {}
+    for hotkey in ("hk-a", "hk-b"):
+        curator = view(sealed, hotkey)
+        task = curate_task(sealed, curator, 123)
+        labels = [row.label for row in task.rows]
+        assert {str(label) for label in labels} <= {f"class-{k}" for k in range(len(set(real)))}
+        pairs = {
+            (real[curator.ids[i]], label)
+            for i, label in zip(curator.permutation, labels, strict=True)
+        }
+        assert len(pairs) == len(set(real))  # one name per class, and no two classes share one
+        seen[hotkey] = dict(pairs)
+    assert seen["hk-a"] != seen["hk-b"]  # each curator gets its own names
+
+
 def test_a_poison_task_is_only_for_type_a_and_carries_labeled_rows() -> None:
     draft = draft_a()
     task = poison_task(draft, 123)

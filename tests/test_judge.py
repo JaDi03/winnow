@@ -485,6 +485,51 @@ def test_a_round_file_that_disagrees_with_the_chain_is_caught(
     assert any(d.startswith(start) for d in differences)
 
 
+def registry_file(tmp_path: Path, obj: dict[str, JSONValue], change: str | None) -> Path:
+    from winnow.rounds import read_round_file, registry_row  # noqa: PLC0415 - this test alone
+
+    closed = read_round_file(obj)
+    line = json.loads(json.dumps(registry_row(closed, score_round(closed)), sort_keys=True))
+    planted = line["planted"][0]
+    if change in {"harm", "blocked"}:
+        planted[change] = 0.5
+    elif change == "copy":
+        planted["copy"] = "the copy on chain is not this recipe"
+    elif change == "dropped":
+        line["dropped"] = {"hk-x": "invented"}
+    other = {**line, "index": line["index"] + 1}
+    lines = [other] if change == "missing" else [line, other]
+    path = tmp_path / "registry.jsonl"
+    path.write_text("".join(json.dumps(x, sort_keys=True) + "\n" for x in lines), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(
+    ("change", "start"),
+    [
+        (None, None),
+        ("harm", "registry planted"),
+        ("blocked", "registry planted"),
+        ("copy", "registry planted"),
+        ("dropped", "registry dropped"),
+        ("missing", "registry: 0 lines"),
+    ],
+)
+def test_the_registry_line_of_a_round_is_checked_whole(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], change: str | None, start: str | None
+) -> None:
+    round_file, _, obj, _ = subnet_files(tmp_path)
+    registry = registry_file(tmp_path, obj, change)
+    code = main(["subnet", str(round_file), "--registry", str(registry)])
+    report = json.loads(capsys.readouterr().out)
+    assert report["registry_checked"] is True
+    if start is None:
+        assert (code, report["differences"]) == (MATCH, [])
+    else:
+        assert code == MISMATCH
+        assert any(d.startswith(start) for d in report["differences"])
+
+
 def test_a_subnet_file_without_scores_exits_2(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

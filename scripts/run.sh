@@ -21,6 +21,15 @@ export EXTERNAL_IP="${EXTERNAL_IP:-auto}"
 PROFILES=(skilled baseline cheater poisoner invalid)
 PY="${UV_PROJECT_ENVIRONMENT:-.venv}/bin/python"
 mkdir -p .state/logs .state/run .state/miners
+if [[ "$ROLE" == "miners" ]]; then
+  # new miners could not take the ports, and stop would no longer reach the old ones
+  for pid_file in .state/run/miner-*.pid; do
+    if [[ -e "$pid_file" ]] && kill -0 "$(cat "$pid_file")" 2>/dev/null; then
+      echo "the miners are already running; stop them first: scripts/run.sh $ENV_FILE stop" >&2
+      exit 1
+    fi
+  done
+fi
 [[ "$ROLE" == "stop" ]] || uv sync --locked --extra subnet -q
 
 case "$ROLE" in

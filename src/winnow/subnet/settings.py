@@ -37,7 +37,9 @@ class WinnowSettings(Settings):
     coordinator_hotkey: str = field(default_factory=lambda: _env("COORDINATOR_HOTKEY", ""))
     pool_dir: str = field(default_factory=lambda: _env("POOL_DIR", "data/sn13"))
     rounds_dir: str = field(default_factory=lambda: _env("ROUNDS_DIR", ".state/rounds"))
-    round_blocks: int = field(default_factory=lambda: int(_env("ROUND_BLOCKS", "150")))
+    # a round keeps 191 blocks or more between its header and its secret, so back-to-back
+    # rounds never make a miner seal three times in one 360-block epoch
+    round_blocks: int = field(default_factory=lambda: int(_env("ROUND_BLOCKS", "170")))
     # the profiles take up to 4.1 s (E20) and a seal then waits for its block
     task_timeout: float = field(default_factory=lambda: float(_env("TASK_TIMEOUT", "60")))
     # miner: which of the five reference profiles this hotkey runs, and the recipes it sent

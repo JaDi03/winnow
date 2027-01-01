@@ -40,8 +40,8 @@ if TYPE_CHECKING:
     from winnow.canonical import JSONValue
     from winnow.scoring import Prepared, TaskType
 
-FORMAT = "winnow-subnet-round/1"
-CHAIN_FORMAT = "winnow-subnet-chain/1"
+FORMAT = "winnow-subnet-round/2"
+CHAIN_FORMAT = "winnow-subnet-chain/2"
 # the chain takes at most 1,024 encrypted bytes per sealed field, and timelock encryption adds
 # 254: a bitmap of 770 bytes, 6,160 positions
 MAX_POSITIONS = 6_160
@@ -824,12 +824,10 @@ def _read_copies(obj: dict[str, JSONValue]) -> dict[str, Copy]:
     return {h: Copy(b, data) for h, (b, data) in _read_sealed(obj, "copies", "data").items()}
 
 
-def read_round_file(obj: dict[str, JSONValue]) -> Closed:
-    """Rebuild a closed round from its file and check it against the header it carries.
-
-    The seed, the canaries and the planted recipes are recomputed, never read. Checking the
-    header, the pulses and the blocks against the chain is the caller's job.
-    """
+def _read_opening(
+    obj: dict[str, JSONValue],
+) -> tuple[Draft, bytes, list[tuple[str, Recipe]], Header]:
+    """Read the draft, the secret and the recipes of a round file, and the header they give."""
     if obj.get("format") != FORMAT:
         msg = f"not a {FORMAT} file"
         raise RoundError(msg)
@@ -856,16 +854,55 @@ def read_round_file(obj: dict[str, JSONValue]) -> Closed:
             tuple(json_rows(obj, "spec")),
             SparseRows(size, known),
         )
-        sealed = open_round(
-            draft, _hex(obj, "secret"), _pulse(obj, "seed_pulse"), sent, _strings(obj, "used")
-        )
+        secret = _hex(obj, "secret")
+        header = make_header(draft, secret)
     except RoundError:
         raise
     except ValueError as exc:
         raise RoundError(str(exc)) from exc
-    if canonical_json(sealed.header.record()) != canonical_json(json_field(obj, "header", dict)):
+    if canonical_json(header.record()) != canonical_json(json_field(obj, "header", dict)):
         msg = "the header in the file is not the one its rows and secret give"
         raise RoundError(msg)
+    return draft, secret, sent, header
+
+
+def read_header(obj: dict[str, JSONValue]) -> tuple[int, Header]:
+    """Return the header block of a round file and the header its rows and secret give.
+
+    It costs a few hashes, so a validator can check the header against the chain before it
+    plants any recipe of the file.
+    """
+    *_, header = _read_opening(obj)
+    return _count(obj, "header_block"), header
+
+
+def named_hotkeys(obj: dict[str, JSONValue]) -> set[str]:
+    """Return every hotkey a round file names, refusing a list that names one twice."""
+    lists = {name: _strings(obj, name) for name in ("curators", "top")}
+    for name in ("answers", "copies", "recipes"):
+        lists[name] = tuple(json_field(item, "hotkey", str) for item in _objects(obj, name))
+    found: set[str] = set()
+    for name, hotkeys in lists.items():
+        if len(set(hotkeys)) != len(hotkeys):
+            msg = f"a hotkey appears twice in '{name}'"
+            raise RoundError(msg)
+        found.update(hotkeys)
+    return found
+
+
+def read_round_file(obj: dict[str, JSONValue]) -> Closed:
+    """Rebuild a closed round from its file and check it against the header it carries.
+
+    The seed, the canaries and the planted recipes are recomputed, never read. Checking the
+    header, the pulses and the blocks against the chain is the caller's job.
+    """
+    draft, secret, sent, _ = _read_opening(obj)
+    try:
+        sealed = open_round(draft, secret, _pulse(obj, "seed_pulse"), sent, _strings(obj, "used"))
+    except RoundError:
+        raise
+    except ValueError as exc:
+        raise RoundError(str(exc)) from exc
     return Closed(
         sealed,
         _count(obj, "header_block"),
@@ -967,6 +1004,23 @@ def score_differences(
             if canonical_json(said) != canonical_json(redone):
                 out.append(f"{group} {hotkey}: the file says {said!r}, recomputed {redone!r}")
     return out
+
+
+def registry_differences(
+    closed: Closed, rows: Iterable[dict[str, JSONValue]], result: Result | None = None
+) -> list[str]:
+    """Return every field of the round's registry line that differs from a fresh recompute."""
+    index = closed.sealed.draft.index
+    lines = [row for row in rows if row.get("index") == index]
+    if len(lines) != 1:
+        return [f"registry: {len(lines)} lines for round {index}, expected 1"]
+    fresh = registry_row(closed, score(closed) if result is None else result)
+    [line] = lines
+    return [
+        f"registry {name}: the line says {line.get(name)!r}, recomputed {fresh.get(name)!r}"
+        for name in sorted(set(fresh) | set(line))
+        if canonical_json(line.get(name)) != canonical_json(fresh.get(name))
+    ]
 
 
 def chain_differences(closed: Closed, chain: dict[str, JSONValue]) -> list[str]:

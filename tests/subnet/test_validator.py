@@ -1,36 +1,48 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
+import time
 from dataclasses import dataclass, replace
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import pytest
 from conftest import draft_a
 
-from winnow.rounds import RoundError, recipe_seal, to_bitmap
+from winnow.rounds import RoundError, read_header, read_place, recipe_seal, to_bitmap
 from winnow.subnet.book import CURATORS, POISONERS, Book
-from winnow.subnet.onchain import ChainError
+from winnow.subnet.onchain import QUICKNET_GENESIS, QUICKNET_PERIOD, REVEAL_WINDOW, ChainError
 from winnow.subnet.profiles import curate, make_recipe
+from winnow.subnet.protocol import poison_task
 from winnow.subnet.validator import (
     MAX_ROUND_FILE_BYTES,
     MAX_TRIES,
+    READ_TRIES,
     Coordinator,
     Independent,
+    LiveNetwork,
     Miner,
     Neurons,
     RoundStore,
+    Weights,
 )
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
     from pathlib import Path
 
+    import httpx
+    from bittensor import MetagraphNeuron, Wallet
+    from bittensor.client import Client
+
     from winnow.canonical import JSONValue
-    from winnow.hygiene.poison import Recipe
+    from winnow.hygiene.poison import Harm, PoisonRound, Recipe
     from winnow.rounds import Draft, Result
+    from winnow.subnet.onchain import Chain, ChainRound, RoundOnChain
     from winnow.subnet.protocol import CurateTask, PoisonTask
 
 NETUID, COORDINATOR, OWNER = 831, "hk-validator", "hk-owner"
@@ -38,7 +50,9 @@ CURATING = ("hk-cheat", "hk-down", "hk-good", "hk-twin")
 POISONING = ("hk-poison",)
 UIDS = {OWNER: 0, COORDINATOR: 1, "hk-cheat": 2, "hk-down": 3, "hk-good": 4, "hk-poison": 5}
 UIDS["hk-twin"] = 6
-DRAND_START, ROUND_BLOCKS, GRACE = 5_000, 30, 5
+DRAND_START, ROUND_BLOCKS, GRACE = 5_000, 30, 12
+# a block every 3 s, and drand three rounds ahead of what the chain stores, as on testnet
+BLOCK_SECONDS, DRAND_LEAD = 3, 3
 Key = tuple[str, str, tuple[object, ...]]
 
 
@@ -72,12 +86,18 @@ class SimChain:
         self.drand_down = False
         self.refuse = False
         self._set("Drand", "LastStoredRound", [], self.stored)
+        self._set("Timestamp", "Now", [], self._now())
+
+    def _now(self) -> int:
+        start = QUICKNET_GENESIS + (DRAND_START + DRAND_LEAD - 1) * QUICKNET_PERIOD + 1
+        return (start + BLOCK_SECONDS * (self.at - 10)) * 1000
 
     def _set(self, pallet: str, item: str, params: Sequence[object], value: object) -> None:
         self.values.setdefault((pallet, item, tuple(params)), []).append((self.at, value))
 
     def _block(self) -> None:
         self.at += 1
+        self._set("Timestamp", "Now", [], self._now())
         if not self.drand_down:
             self.stored += 1
             randomness = hashlib.sha256(f"pulse-{self.stored}".encode()).digest()
@@ -153,6 +173,7 @@ class FakeNetwork:
         self.poisoned: list[str] = []
         self.weights: dict[int, dict[int, float]] = {}
         self.refuse_weights = False
+        self.stop = False
         self.good_texts: list[str] = []
         self.recipes_sent: set[tuple[str, str]] = set()
 
@@ -177,6 +198,8 @@ class FakeNetwork:
 
     async def curate(self, miner: Miner, task: CurateTask) -> None:
         """Pick with a profile; the twin copies hk-good's rows; hk-down never seals."""
+        if self.stop:  # the process is stopped mid-round
+            raise asyncio.CancelledError
         self.curated.append(miner.hotkey)
         if miner.hotkey == "hk-down":
             return
@@ -214,11 +237,19 @@ class Played:
 
 
 def play(tmp: Path, setup: Callable[[SimChain, FakeNetwork, Book], None] | None = None) -> Played:
+    coordinator = make_coordinator(tmp, setup)
+    chain, network = cast("SimChain", coordinator.chain), cast("FakeNetwork", coordinator.network)
+    return Played(chain, network, coordinator, run(coordinator.run_round()))
+
+
+def make_coordinator(
+    tmp: Path, setup: Callable[[SimChain, FakeNetwork, Book], None] | None = None
+) -> Coordinator:
     chain, book = SimChain(), Book(0.5)
     network = FakeNetwork(chain)
     if setup is not None:
         setup(chain, network, book)
-    coordinator = Coordinator(
+    return Coordinator(
         chain,
         network,
         book,
@@ -231,8 +262,8 @@ def play(tmp: Path, setup: Callable[[SimChain, FakeNetwork, Book], None] | None 
         2.0,
         tmp / "state.json",
         GRACE,
+        read_retry_seconds=0.0,
     )
-    return Played(chain, network, coordinator, run(coordinator.run_round()))
 
 
 @pytest.fixture(scope="module")
@@ -383,6 +414,52 @@ def test_a_round_that_forgets_a_recipe_planted_before_is_not_counted(
     assert "leaves out 1 recipes planted in rounds already counted" in caplog.text
 
 
+def count_harm_tests(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    from winnow.hygiene.poison import harm as real  # noqa: PLC0415 - the test wraps it
+
+    calls: list[int] = []
+
+    def counted(recipe: Recipe, data: PoisonRound, size: int, rng: np.random.Generator) -> Harm:
+        calls.append(1)
+        return real(recipe, data, size, rng)
+
+    monkeypatch.setattr("winnow.rounds.harm", counted)
+    return calls
+
+
+def test_a_header_the_chain_does_not_hold_is_refused_before_any_recipe_is_tested(
+    played: Played,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    obj = round_file(played)
+    secret = bytes(range(32))
+    obj["secret"] = secret.hex()
+    header = cast("dict[str, JSONValue]", obj["header"])
+    header["secret_hash"] = hashlib.sha256(secret).hexdigest()  # true to the file, not the chain
+    calls = count_harm_tests(monkeypatch)
+    checker = independent(played, tmp_path)
+    assert not run(checker.count(0, json.dumps(obj).encode()))
+    assert "the header the coordinator committed at block" in caplog.text
+    assert calls == []
+
+
+def test_a_round_naming_more_hotkeys_than_the_subnet_has_is_refused_before_the_chain(
+    played: Played,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    obj = round_file(played)
+    obj["curators"] = [f"hk-{n:05}" for n in range(10_000)]
+    calls = count_harm_tests(monkeypatch)
+    checker = independent(played, tmp_path)
+    assert not run(checker.count(0, json.dumps(obj).encode()))
+    assert f"hotkeys, the subnet has {len(UIDS)} UIDs" in caplog.text
+    assert calls == []
+
+
 class Listed:
     """A coordinator that lists rounds; each download fails with the error it is given."""
 
@@ -437,9 +514,105 @@ def test_a_round_the_chain_or_drand_cannot_finish_is_left_unweighted(
     played = play(tmp_path, setup)
     assert played.result is None
     assert run(played.coordinator.store.published()) == []
-    assert played.network.weights == {}
     assert played.coordinator.book.next_index == 1
     assert Book.load(tmp_path / "state.json", 0.5).next_index == 1
+    # the book still sets weights, and with nothing earned they all go to the owner
+    assert played.network.weights == {0: {UIDS[OWNER]: 1.0}, 1: {UIDS[OWNER]: 1.0}}
+
+
+def test_weights_are_set_again_only_once_their_time_has_passed() -> None:
+    chain = SimChain()
+    network = FakeNetwork(chain)
+    weights = Weights(network, Book(0.5), 2.0, every=3600.0)
+    run(weights.keep())
+    assert set(network.weights) == {0, 1}
+    network.weights.clear()
+    run(weights.keep())
+    assert network.weights == {}  # set a moment ago
+    weights.at = cast("float", weights.at) - 3600.0
+    run(weights.keep())
+    assert set(network.weights) == {0, 1}
+
+
+def test_a_stop_mid_round_never_reuses_the_round_number(tmp_path: Path) -> None:
+    coordinator = make_coordinator(tmp_path)
+    cast("FakeNetwork", coordinator.network).stop = True
+    with pytest.raises(asyncio.CancelledError):
+        run(coordinator.run_round())
+    assert Book.load(tmp_path / "state.json", 0.5).next_index == 1
+    assert run(coordinator.store.published()) == []
+
+
+def test_a_metagraph_that_fails_once_the_tasks_are_out_still_leaves_the_round_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coordinator = make_coordinator(tmp_path)
+    network = cast("FakeNetwork", coordinator.network)
+    real, calls = network.neurons, [0]
+
+    async def once() -> Neurons:
+        calls[0] += 1
+        if calls[0] > 1:
+            msg = "the metagraph did not answer"
+            raise ConnectionError(msg)
+        return await real()
+
+    monkeypatch.setattr(network, "neurons", once)
+    assert run(coordinator.run_round()) is not None
+    assert run(coordinator.store.published()) == [0]
+    saved = Book.load(tmp_path / "state.json", 0.5)
+    assert saved.used
+    assert saved.used == coordinator.book.used
+
+
+def test_a_pulse_that_lands_early_never_shortens_the_round(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coordinator = make_coordinator(tmp_path)
+    chain = cast("SimChain", coordinator.chain)
+
+    async def early(blocks: int) -> int:
+        return chain.stored + blocks - 10
+
+    monkeypatch.setattr(chain, "reveal_round_after", early)
+    assert run(coordinator.run_round()) is not None
+    obj = json.loads(run(coordinator.store.fetch(0)))
+    header_block, _ = read_header(obj)
+    assert read_place(obj).secret_block > header_block + ROUND_BLOCKS + REVEAL_WINDOW
+
+
+def test_a_round_file_nested_too_deep_is_refused_as_not_json(
+    played: Played, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    checker = independent(played, tmp_path)
+    assert not run(checker.count(0, b"[" * 30_000 + b"]" * 30_000))
+    assert "the round file is not JSON" in caplog.text
+
+
+@pytest.mark.parametrize(("failures", "published"), [(READ_TRIES - 1, [0]), (READ_TRIES, [])])
+def test_reading_the_round_back_is_tried_again_after_the_secret_is_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failures: int, published: list[int]
+) -> None:
+    from winnow.subnet.onchain import read_round as real  # noqa: PLC0415 - the test wraps it
+
+    calls = [0]
+
+    async def flaky(chain: Chain, where: RoundOnChain) -> ChainRound:
+        calls[0] += 1
+        if calls[0] <= failures:
+            msg = "the RPC dropped the connection"
+            raise ConnectionError(msg)
+        return await real(chain, where)
+
+    monkeypatch.setattr("winnow.subnet.validator.read_round", flaky)
+    coordinator = make_coordinator(tmp_path)
+    if published:
+        assert run(coordinator.run_round()) is not None
+    else:
+        with pytest.raises(ConnectionError):
+            run(coordinator.run_round())
+    assert run(coordinator.store.published()) == published
+    assert calls[0] == min(failures + 1, READ_TRIES)
 
 
 def _excluded_and_refused(_: SimChain, network: FakeNetwork, book: Book) -> None:
@@ -476,6 +649,87 @@ def test_the_coordinator_serves_its_published_rounds(played: Played) -> None:
         assert http.get("/rounds/7").status_code == 404
         assert http.get("/rounds/-1").status_code == 404
         assert http.get("/rounds/x").status_code == 422
+        registry = http.get("/rounds/registry")
+        assert registry.content == (store.folder / "registry.jsonl").read_bytes()
+    with TestClient(rounds_app(RoundStore(store.folder / "empty"), idle)) as http:
+        assert http.get("/rounds/registry").status_code == 404
+
+
+def live_network(graph: object, hotkey: str = COORDINATOR) -> LiveNetwork:
+    from winnow.subnet.settings import load  # noqa: PLC0415
+
+    async def metagraph(**_: object) -> object:
+        return graph
+
+    client = SimpleNamespace(subnets=SimpleNamespace(metagraph=metagraph))
+    wallet = SimpleNamespace(hotkey=SimpleNamespace(ss58_address=hotkey))
+    http = cast("httpx.AsyncClient", None)  # these tests make no HTTP call
+    return LiveNetwork(cast("Client", client), cast("Wallet", wallet), load(netuid=NETUID), http)
+
+
+def fake_graph(owner: str, hotkeys: Sequence[str]) -> object:
+    neurons = [SimpleNamespace(hotkey=h, uid=uid, axon="") for uid, h in enumerate(hotkeys)]
+    by = {n.hotkey: n for n in neurons}
+    return SimpleNamespace(owner_hotkey=owner, neurons=neurons, by_hotkey=by.get)
+
+
+@pytest.mark.parametrize(
+    ("owner", "hotkeys", "role", "message"),
+    [
+        (
+            OWNER,
+            [OWNER, COORDINATOR],
+            "coordinator",
+            "runs with the subnet owner's hotkey hk-owner",
+        ),
+        (COORDINATOR, [COORDINATOR], "independent", None),
+        (OWNER, [COORDINATOR], "independent", "the subnet owner's hotkey holds no UID"),
+        (COORDINATOR, [COORDINATOR], "coordinator", None),
+    ],
+)
+def test_a_validator_refuses_to_start_where_no_round_could_count(
+    owner: str, hotkeys: list[str], role: str, message: str | None
+) -> None:
+    network = live_network(fake_graph(owner, hotkeys))
+    if message is None:
+        run(network.check_start(coordinator=role == "coordinator"))
+    else:
+        with pytest.raises(ChainError, match=message):
+            run(network.check_start(coordinator=role == "coordinator"))
+
+
+def test_the_poison_task_is_encoded_once_for_every_poisoner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from winnow.subnet import validator  # noqa: PLC0415 - to count the encodings
+
+    network = live_network(fake_graph(COORDINATOR, [COORDINATOR]))
+    bodies: list[bytes] = []
+    encoded = [0]
+    real = validator.encode
+
+    def counting(record: dict[str, JSONValue]) -> bytes:
+        encoded[0] += 1
+        return real(record)
+
+    async def call(_: object, __: str, body: bytes | None, ___: float) -> None:
+        assert body is not None
+        bodies.append(body)
+
+    monkeypatch.setattr(validator, "encode", counting)
+    monkeypatch.setattr(network, "call", call)
+    hotkeys = ["hk-p1", "hk-p2", "hk-p3"]
+    network._neurons = {h: cast("MetagraphNeuron", SimpleNamespace(hotkey=h)) for h in hotkeys}  # noqa: SLF001 - the miners a round found
+    task = poison_task(type_a(0, b""), 123)
+    miners = [Miner(n, h, curate=False, poison=True) for n, h in enumerate(hotkeys)]
+
+    async def all_of_them() -> None:
+        await asyncio.gather(*(network.poison(m, task) for m in miners))
+
+    run(all_of_them())
+    assert encoded[0] == 1
+    assert len(bodies) == 3
+    assert bodies[0] is bodies[1] is bodies[2]
 
 
 def test_a_download_larger_than_any_round_is_refused() -> None:
@@ -501,3 +755,69 @@ def test_a_download_larger_than_any_round_is_refused() -> None:
                 await source.fetch(0)
 
     run(both())
+
+
+async def trickle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    """Answer like a miner that declares a long body and sends a byte every 0.2 s."""
+    await reader.readuntil(b"\r\n\r\n")
+    writer.write(
+        b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 999\r\n\r\n"
+    )
+    with contextlib.suppress(ConnectionError):
+        for _ in range(999):
+            writer.write(b" ")
+            await writer.drain()
+            await asyncio.sleep(0.2)
+
+
+async def flood(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    """Answer like a miner whose reply is far larger than any reply."""
+    await reader.readuntil(b"\r\n\r\n")
+    size = 10 * 1024 * 1024
+    writer.write(b"HTTP/1.1 200 OK\r\ncontent-length: %d\r\n\r\n" % size)
+    with contextlib.suppress(ConnectionError):
+        for _ in range(size // 65536):
+            writer.write(b" " * 65536)
+            await writer.drain()
+
+
+async def nested(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    """Answer like a miner whose reply nests lists deeper than the parser goes."""
+    await reader.readuntil(b"\r\n\r\n")
+    body = b"[" * 30_000 + b"]" * 30_000
+    head = b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: %d\r\n\r\n"
+    writer.write(head % len(body) + body)
+    with contextlib.suppress(ConnectionError):
+        await writer.drain()
+
+
+@pytest.mark.parametrize("server", [trickle, flood, nested])
+def test_a_slow_huge_or_unreadable_reply_counts_as_no_reply_within_the_deadline(
+    monkeypatch: pytest.MonkeyPatch, server: Callable[..., Coroutine[object, object, None]]
+) -> None:
+    pytest.importorskip("httpx")
+    import httpx  # noqa: PLC0415 - installed with the subnet extra
+
+    pytest.importorskip("bittensor")
+    from winnow.subnet.core import client  # noqa: PLC0415 - signs with the SDK
+
+    class NoAuth(httpx.Auth):
+        def __init__(self, *_: object) -> None:
+            """Sign nothing: the miner here checks no signature."""
+
+    monkeypatch.setattr(client, "HotkeyAuth", NoAuth)
+
+    async def call() -> tuple[object, float]:
+        listening = await asyncio.start_server(server, "127.0.0.1", 0)
+        port = listening.sockets[0].getsockname()[1]
+        neuron = SimpleNamespace(uid=3, hotkey="hk-slow", axon=f"127.0.0.1:{port}")
+        async with listening, httpx.AsyncClient() as http:
+            network = live_network(fake_graph(COORDINATOR, [COORDINATOR]))
+            network.http = http
+            start = time.perf_counter()
+            reply = await network.call(cast("MetagraphNeuron", neuron), "/roles", None, 1.0)
+            return reply, time.perf_counter() - start
+
+    reply, took = run(call())
+    assert reply is None
+    assert took < 3.0  # a read timeout alone would wait 0.2 s per byte for 999 bytes

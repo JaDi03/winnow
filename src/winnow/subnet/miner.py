@@ -15,9 +15,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
+import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request
 
+from winnow.canonical import parse_json
 from winnow.rounds import RoundError, recipe_seal, to_bitmap
+from winnow.subnet.core.log import setup_logging
 from winnow.subnet.core.miner import BaseMiner
 from winnow.subnet.onchain import ChainError, SdkChain
 from winnow.subnet.profiles import curate, make_recipe
@@ -35,12 +38,21 @@ from winnow.subnet.protocol import (
 from winnow.subnet.settings import CURATOR_PROFILES, POISONER_PROFILES, WinnowSettings, load
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Coroutine, Sequence
+
+    from starlette.types import ASGIApp, Receive, Scope, Send
 
     from winnow.canonical import JSONValue
     from winnow.hygiene.poison import Recipe
 
 log = logging.getLogger(__name__)
+
+_MIB = 1024 * 1024
+# with the full SN13 pool a curator's view is about 1.35 MB and the poison task 18.4 MB
+MAX_BODY_BYTES = {CURATE_PATH: 4 * _MIB, POISON_PATH: 32 * _MIB}
+OTHER_BODY_BYTES = 64 * 1024
+# replies kept for tasks sent again: the newest drand rounds this miner worked on
+KEPT_REPLIES = 8
 
 
 class SealChain(Protocol):
@@ -99,23 +111,55 @@ class RecipeLog:
 
 
 class Work:
-    """What the routes do, apart from the HTTP and the chain client."""
+    """What the routes do, apart from the HTTP and the chain client.
+
+    Each task is done once per drand round: the same task again gets the first reply and seals
+    nothing, because a new commitment would replace the answer or copy already sealed.
+    """
 
     def __init__(self, profile: str, sealer: Sealer, recipes: RecipeLog) -> None:
         """Run one profile, sealing through `sealer`."""
         self.profile, self.sealer, self.recipes = profile, sealer, recipes
         self.curates = profile in CURATOR_PROFILES
         self.poisons = profile in POISONER_PROFILES
+        self._done: dict[tuple[str, int], asyncio.Task[dict[str, JSONValue]]] = {}
+
+    async def _once(
+        self,
+        route: str,
+        reveal_round: int,
+        make: Callable[[], Coroutine[object, object, dict[str, JSONValue]]],
+    ) -> dict[str, JSONValue]:
+        key = (route, reveal_round)
+        found = self._done.get(key)
+        if found is None:
+            found = asyncio.get_running_loop().create_task(make())
+            self._done[key] = found
+            for old in sorted(self._done, key=lambda k: k[1])[:-KEPT_REPLIES]:
+                del self._done[old]
+        try:
+            return await asyncio.shield(found)
+        except Exception:
+            # a task that failed may be sent again
+            if self._done.get(key) is found:
+                del self._done[key]
+            raise
 
     async def curate(self, task: CurateTask) -> dict[str, JSONValue]:
         """Pick the rows with the profile and seal the pick as a bitmap of the view."""
+        return await self._once(CURATE_PATH, task.reveal_round, lambda: self._curate(task))
+
+    async def poison(self, task: PoisonTask) -> dict[str, JSONValue]:
+        """Build a recipe not sent before, record it, seal its hash and reply with it."""
+        return await self._once(POISON_PATH, task.reveal_round, lambda: self._poison(task))
+
+    async def _curate(self, task: CurateTask) -> dict[str, JSONValue]:
         rng = np.random.default_rng()
         positions = await asyncio.to_thread(curate, self.profile, task, rng)
         bitmap = to_bitmap(positions, len(task.rows))
         return curate_reply(await self.sealer.answer(task.reveal_round, bitmap))
 
-    async def poison(self, task: PoisonTask) -> dict[str, JSONValue]:
-        """Build a recipe not sent before, record it, seal its hash and reply with it."""
+    async def _poison(self, task: PoisonTask) -> dict[str, JSONValue]:
         avoid = set(self.recipes.sent)
         recipe = await asyncio.to_thread(make_recipe, self.profile, task, avoid)
         if recipe is None:
@@ -127,7 +171,7 @@ class Work:
 
 async def _body(request: Request) -> dict[str, JSONValue]:
     try:
-        obj = json.loads(await request.body())
+        obj = parse_json(await request.body())
     except ValueError:
         raise HTTPException(status_code=400, detail="the body is not JSON") from None
     if not isinstance(obj, dict):
@@ -143,9 +187,58 @@ async def _run(step: Awaitable[dict[str, JSONValue]]) -> dict[str, JSONValue]:
         raise HTTPException(status_code=503, detail=f"could not seal on chain: {exc}") from None
 
 
-def add_routes(app: FastAPI, auth: Callable[..., Awaitable[object]], work: Work) -> None:
-    """Add the three Winnow routes; `auth` admits only validators the starter's policy allows."""
-    signed = [Depends(auth)]
+class BodyLimit:
+    """Refuse a request whose body is over its route's cap before any of it is read.
+
+    The signature check reads the whole body, so the cap comes first. A body must give its
+    length: the server then never passes on more bytes than that.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        """Wrap the miner's app."""
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Answer 411 or 413 for a body without a length or over the cap; pass the rest on."""
+        if scope["type"] == "http":
+            headers = {k.lower(): v for k, v in scope.get("headers", [])}
+            cap = MAX_BODY_BYTES.get(scope["path"], OTHER_BODY_BYTES)
+            length = headers.get(b"content-length", b"0")
+            if b"transfer-encoding" in headers:
+                await _refuse(send, 411, "give the body's length")
+                return
+            if not length.isdigit() or int(length) > cap:
+                await _refuse(send, 413, f"the body of {scope['path']} is at most {cap} bytes")
+                return
+        await self.app(scope, receive, send)
+
+
+async def _refuse(send: Send, status: int, detail: str) -> None:
+    body = json.dumps({"detail": detail}).encode()
+    headers = [(b"content-type", b"application/json"), (b"content-length", b"%d" % len(body))]
+    await send({"type": "http.response.start", "status": status, "headers": headers})
+    await send({"type": "http.response.body", "body": body})
+
+
+def add_routes(
+    app: FastAPI,
+    auth: Callable[..., Awaitable[object]],
+    work: Work,
+    owner: Callable[[], str | None],
+) -> None:
+    """Add the three Winnow routes, for the subnet owner's hotkey alone.
+
+    `auth` is the starter's btauth/1 check; `owner` returns the owner hotkey the metagraph
+    names. Any other validator could send a task that replaces a miner's sealed answer.
+    """
+
+    async def from_owner(caller: object = Depends(auth)) -> None:
+        hotkey = getattr(caller, "hotkey_ss58", None)
+        if hotkey is None or hotkey != owner():
+            raise HTTPException(status_code=403, detail="tasks come only from the subnet owner")
+
+    app.add_middleware(BodyLimit)
+    signed = [Depends(from_owner)]
 
     @app.get(ROLES_PATH, dependencies=signed, response_model=None)
     async def roles() -> dict[str, JSONValue]:
@@ -189,8 +282,26 @@ class WinnowMiner(BaseMiner):
         return SdkChain(self.client)
 
     def register_routes(self, app: FastAPI, auth: Callable[..., Awaitable[object]]) -> None:
-        """Add /roles, /curate and /poison behind the starter's btauth/1 check."""
-        add_routes(app, auth, self.work)
+        """Add /roles, /curate and /poison behind btauth/1, for the subnet owner alone."""
+        add_routes(app, auth, self.work, self._owner)
+
+    def _owner(self) -> str | None:
+        graph = self.cache.metagraph
+        return None if graph is None else str(graph.owner_hotkey)
+
+    def run(self) -> None:
+        """Serve until stopped."""
+        setup_logging(self.settings.log_level)
+        server(self.build_app(), self.settings.host, self.settings.port).run()
+
+
+def server(app: ASGIApp, host: str, port: int) -> uvicorn.Server:
+    """Return the miner's HTTP server.
+
+    No cap on connections: uvicorn counts a connection from the moment it opens and never times
+    out one that sends nothing, so a cap would let a few idle sockets shut the subnet owner out.
+    """
+    return uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))
 
 
 def main() -> None:

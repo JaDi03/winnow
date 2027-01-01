@@ -193,17 +193,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"expected {MEASURED_TYPE_A_ROWS}\n"
         )
         return 1
-    rows, expected = to_rows(kept), POOL_SHA256
+    rows = to_rows(kept)
+    if (found := rows_hash(rows)) != POOL_SHA256:
+        sys.stderr.write(f"the pool hash is {found}, expected {POOL_SHA256}\n")
+        return 1
     if args.sample:
-        if (found := rows_hash(rows)) != POOL_SHA256:
-            sys.stderr.write(f"the pool hash is {found}, expected {POOL_SHA256}\n")
+        rows = sample(rows)
+        if (found := rows_hash(rows)) != SAMPLE_SHA256:
+            sys.stderr.write(f"the sample hash is {found}, expected {SAMPLE_SHA256}\n")
             return 1
-        rows, expected = sample(rows), SAMPLE_SHA256
+    # written only once the hash is right, so a good pool already there is never replaced
     manifest = write_pool(rows, measured, args.out_dir)
     sys.stdout.write(json.dumps(manifest, indent=2) + "\n")
-    if manifest["sha256"] != expected:
-        sys.stderr.write(f"the pool hash is {manifest['sha256']}, expected {expected}\n")
-        return 1
     return 0
 
 

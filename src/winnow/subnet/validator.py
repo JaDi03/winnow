@@ -14,10 +14,12 @@ import json
 import logging
 import math
 import secrets
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, cast
 
+from winnow.canonical import parse_json
 from winnow.receipt import ReceiptError
 from winnow.rounds import (
     SECRET_BYTES,
@@ -28,8 +30,10 @@ from winnow.rounds import (
     RoundError,
     chain_differences,
     make_header,
+    named_hotkeys,
     open_round,
     published,
+    read_header,
     read_place,
     read_round_file,
     registry_row,
@@ -45,8 +49,10 @@ from winnow.subnet.onchain import (
     RoundOnChain,
     chain_file,
     close_block,
+    header_from_payload,
     header_payload,
     last_stored_round,
+    read_plain,
     read_round,
     seed_pulse,
     where_of,
@@ -64,6 +70,7 @@ if TYPE_CHECKING:
     from winnow.canonical import JSONValue
     from winnow.hygiene.poison import Recipe
     from winnow.rounds import Draft, Pulse, Result, Sealed
+    from winnow.subnet.onchain import ChainRound
     from winnow.subnet.protocol import CurateTask, PoisonTask
     from winnow.subnet.settings import WinnowSettings
 
@@ -81,6 +88,31 @@ RETRY_SECONDS = 60.0
 # an independent validator polls once a minute: five tries ride out a short outage
 MAX_TRIES = 5
 ROLE_QUERIES = 32
+# a miner's reply is a block number or a recipe of at most 25 ids
+MAX_REPLY_BYTES = 64 * 1024
+# the coordinator's list of round numbers
+MAX_LIST_BYTES = 1024 * 1024
+# weights are set again after this many blocks without a set: under NetUID 831's tempo of
+# 360 blocks, over its limit of one set per 100
+WEIGHTS_REFRESH_BLOCKS = 300
+# once the secret is public, everything the round needs is on chain: reading it back is tried
+# this many times, a block apart, before the round is given up
+READ_TRIES = 5
+
+
+class TooLargeError(RoundError):
+    """A reply or a download over its byte cap."""
+
+
+async def read_capped(chunks: AsyncIterator[bytes], cap: int, what: str) -> bytes:
+    """Join streamed chunks, stopping at the first one past `cap` bytes."""
+    data = bytearray()
+    async for chunk in chunks:
+        data += chunk
+        if len(data) > cap:
+            msg = f"{what} is over {cap} bytes"
+            raise TooLargeError(msg)
+    return bytes(data)
 
 
 class RoundChain(Chain, Protocol):
@@ -195,12 +227,43 @@ class RoundStore:
         return self.path(index).read_bytes()
 
 
-async def set_all_weights(book: Book, network: Network, neurons: Neurons, power: float) -> None:
+async def set_all_weights(book: Book, network: Network, neurons: Neurons, power: float) -> bool:
     """Set weights on both mechanisms; a refusal is logged and the next round tries again."""
+    done = True
     for mechid in MECHANISMS:
         weights = book.weights(mechid, neurons.live, power, neurons.owner_uid)
         if not await network.set_weights(mechid, weights):
             log.warning("weights on mechanism %s were not set; the next round tries again", mechid)
+            done = False
+    return done
+
+
+@dataclass
+class Weights:
+    """Sets the book's weights, and sets them again once `every` seconds pass without a set.
+
+    Without rounds that count, the chain would keep weights that age out.
+    """
+
+    network: Network
+    book: Book
+    power: float
+    every: float
+    at: float | None = None
+
+    async def set(self, neurons: Neurons) -> None:
+        """Set both mechanisms now."""
+        if await set_all_weights(self.book, self.network, neurons, self.power):
+            self.at = time.monotonic()
+
+    async def keep(self) -> None:
+        """Set both mechanisms again if none were set for `every` seconds."""
+        if self.at is not None and time.monotonic() - self.at < self.every:
+            return
+        try:
+            await self.set(await self.network.neurons())
+        except Exception:  # the metagraph or the chain is down; the next round tries again
+            log.exception("could not set the weights again")
 
 
 @dataclass
@@ -219,6 +282,13 @@ class Coordinator:
     power: float
     state_path: Path
     grace_blocks: int
+    weights_every: float = 3600.0
+    read_retry_seconds: float = 12.0
+    weights: Weights = field(init=False)
+
+    def __post_init__(self) -> None:
+        """Keep the weights of this validator's book."""
+        self.weights = Weights(self.network, self.book, self.power, self.weights_every)
 
     async def run_forever(self) -> None:
         """Run rounds until stopped; a failed round is logged, never weighted, never reused."""
@@ -229,6 +299,7 @@ class Coordinator:
             except Exception:  # a failed round must not stop the subnet
                 log.exception("round %s failed and was not weighted", index)
                 self._skip(index)
+                await self.weights.keep()
                 await asyncio.sleep(RETRY_SECONDS)
 
     async def run_round(self) -> Result | None:
@@ -239,6 +310,7 @@ class Coordinator:
         except (ChainError, ReceiptError) as exc:
             log.warning("round %s stopped and was not weighted: %s", index, exc)
             self._skip(index)
+            await self.weights.keep()
             return None
 
     def _skip(self, index: int) -> None:
@@ -247,6 +319,8 @@ class Coordinator:
         self.book.save(self.state_path)
 
     async def _round(self, index: int) -> Result:
+        # saved before anything goes on chain: a stop mid-round never reuses the number
+        self._skip(index)
         secret = secrets.token_bytes(SECRET_BYTES)
         draft = await asyncio.to_thread(self.draft_for, index, secret)
         payload = header_payload(make_header(draft, secret))
@@ -271,11 +345,12 @@ class Coordinator:
         closed, secret_block = await self._close(sealed, header_block, reveal_round, curators, top)
         result = await asyncio.to_thread(score, closed)
         place = ChainPlace(self.netuid, self.hotkey, secret_block)
-        self.store.publish(index, published(closed, result, place), registry_row(closed, result))
-        neurons = await self.network.neurons()
+        # no call goes out between scoring and publishing, and the book is saved first: a round
+        # published but missing from the book would make independents refuse every later round
         self.book.record(closed, result, neurons.uid_of)
         self.book.save(self.state_path)
-        await set_all_weights(self.book, self.network, neurons, self.power)
+        self.store.publish(index, published(closed, result, place), registry_row(closed, result))
+        await self.weights.set(neurons)
         log.info("round %s (%s) closed at block %s", index, draft.task, closed.close_block)
         return result
 
@@ -316,19 +391,35 @@ class Coordinator:
             msg = f"drand round {reveal_round} did not reach the chain"
             raise ChainError(msg)
         close = await close_block(self.chain, reveal_round, header_block, head)
-        await self.chain.wait_until(close + REVEAL_WINDOW)
+        # a pulse that lands early never shortens the round: the next header stays at least
+        # round_blocks + REVEAL_WINDOW + 1 blocks after this one
+        await self.chain.wait_until(max(close, header_block + self.round_blocks) + REVEAL_WINDOW)
         secret_block = await self.chain.commit_plain(self.wallet, self.netuid, sealed.secret)
         poisoners = tuple(sorted({hotkey for hotkey, _ in sealed.sent}))
         where = RoundOnChain(
             self.netuid, self.hotkey, header_block, secret_block, reveal_round, curators, poisoners
         )
-        on_chain = await read_round(self.chain, where)
+        on_chain = await self._read_back(where)
         answers = {h: Answer(r.block, r.data) for h, r in on_chain.answers.items()}
         copies = {h: Copy(r.block, r.data) for h, r in on_chain.copies.items()}
         closed = Closed(
             sealed, header_block, close, on_chain.close_pulse, curators, answers, top, copies
         )
         return closed, secret_block
+
+    async def _read_back(self, where: RoundOnChain) -> ChainRound:
+        for attempt in range(1, READ_TRIES):
+            try:
+                return await read_round(self.chain, where)
+            except Exception:  # an RPC error of any kind; the data is still on chain
+                log.warning(
+                    "reading the round back failed, try %s of %s",
+                    attempt,
+                    READ_TRIES,
+                    exc_info=True,
+                )
+                await asyncio.sleep(self.read_retry_seconds)
+        return await read_round(self.chain, where)
 
 
 @dataclass
@@ -343,6 +434,12 @@ class Independent:
     power: float
     state_path: Path
     tries: dict[int, int] = field(default_factory=dict)
+    weights_every: float = 3600.0
+    weights: Weights = field(init=False)
+
+    def __post_init__(self) -> None:
+        """Keep the weights of this validator's book."""
+        self.weights = Weights(self.network, self.book, self.power, self.weights_every)
 
     async def run_forever(self, source: RoundSource, every: float) -> None:
         """Check new rounds every `every` seconds until stopped."""
@@ -351,6 +448,7 @@ class Independent:
                 await self.sync(source)
             except Exception:  # an unreachable coordinator or chain is tried again later
                 log.exception("could not check the coordinator's rounds; trying again")
+            await self.weights.keep()
             await asyncio.sleep(every)
 
     async def sync(self, source: RoundSource) -> list[int]:
@@ -384,7 +482,7 @@ class Independent:
         """Check one published round against the chain and the scores; weigh it if it holds."""
         neurons = await self.network.neurons()
         try:
-            closed, result, problems = await self._check(index, data)
+            closed, result, problems = await self._check(index, data, neurons.uid_of)
         except (ChainError, ReceiptError) as exc:
             self._refuse(index, [str(exc)])
             return False
@@ -393,7 +491,7 @@ class Independent:
             return False
         self.book.record(closed, result, neurons.uid_of)
         self.book.save(self.state_path)
-        await set_all_weights(self.book, self.network, neurons, self.power)
+        await self.weights.set(neurons)
         log.info("round %s counted", index)
         return True
 
@@ -402,9 +500,11 @@ class Independent:
         self.book.next_index = max(self.book.next_index, index + 1)
         self.book.save(self.state_path)
 
-    async def _check(self, index: int, data: bytes) -> tuple[Closed, Result, list[str]]:
+    async def _check(
+        self, index: int, data: bytes, uid_of: dict[str, int]
+    ) -> tuple[Closed, Result, list[str]]:
         try:
-            obj = json.loads(data)
+            obj = parse_json(data)
         except ValueError:
             msg = "the round file is not JSON"
             raise RoundError(msg) from None
@@ -414,11 +514,22 @@ class Independent:
         if obj.get("index") != index:
             msg = f"the file published as round {index} holds round {obj.get('index')!r}"
             raise RoundError(msg)
-        closed = read_round_file(obj)
         place = read_place(obj)
         if (place.validator, place.netuid) != (self.coordinator, self.netuid):
             msg = f"the round is from {place.validator} on netuid {place.netuid}"
             raise RoundError(msg)
+        # the cheap checks first: no recipe is planted for a file the chain does not back
+        header_block, header = read_header(obj)
+        _, payload = await read_plain(self.chain, self.netuid, self.coordinator, header_block)
+        if header_from_payload(payload) != header:
+            msg = f"the header the coordinator committed at block {header_block} is another one"
+            raise RoundError(msg)
+        # every hotkey a round names held a UID then; one deregistered since is still honest
+        named = named_hotkeys(obj)
+        if len(named) > len(uid_of):
+            msg = f"the round names {len(named)} hotkeys, the subnet has {len(uid_of)} UIDs"
+            raise RoundError(msg)
+        closed = read_round_file(obj)
         on_chain = await chain_file(self.chain, where_of(closed, place))
         result = await asyncio.to_thread(score, closed)
         problems = chain_differences(closed, on_chain)
@@ -432,7 +543,10 @@ class Independent:
 
 
 def rounds_app(store: RoundStore, lifespan: Callable[[FastAPI], AsyncIterator[None]]) -> FastAPI:
-    """Serve the published rounds: their numbers, and each round file. Anyone may read them."""
+    """Serve the published rounds: their numbers, each round file and the registry.
+
+    Anyone may read them.
+    """
     from fastapi import FastAPI, HTTPException  # noqa: PLC0415 - installed with the subnet extra
     from fastapi.responses import FileResponse  # noqa: PLC0415
 
@@ -447,6 +561,13 @@ def rounds_app(store: RoundStore, lifespan: Callable[[FastAPI], AsyncIterator[No
         numbers: list[JSONValue] = [*await store.published()]
         return {"rounds": numbers}
 
+    @app.get(ROUNDS_PATH + "/registry", response_model=None)
+    async def registry() -> FileResponse:
+        path = store.folder / REGISTRY
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="no round published yet")
+        return FileResponse(path, media_type="application/x-ndjson")
+
     @app.get(ROUNDS_PATH + "/{index}", response_model=None)
     async def one(index: int) -> FileResponse:
         path = store.path(index)
@@ -460,6 +581,19 @@ def rounds_app(store: RoundStore, lifespan: Callable[[FastAPI], AsyncIterator[No
 # the live subnet: the SDK, signed HTTP to miners, and the coordinator's address on chain
 
 
+def encode(record: dict[str, JSONValue]) -> bytes:
+    """Encode a task as it is signed and sent."""
+    return json.dumps(record, separators=(",", ":")).encode()
+
+
+def _neurons_of(graph: Metagraph) -> Neurons:
+    owner = graph.by_hotkey(graph.owner_hotkey)
+    if owner is None:
+        msg = "the subnet owner's hotkey holds no UID, so weight nobody earned has nowhere to go"
+        raise ChainError(msg)
+    return Neurons({n.hotkey: n.uid for n in graph.neurons}, owner.uid)
+
+
 class LiveNetwork:
     """The subnet on a real chain: the metagraph, btauth/1 calls to miners, and SetWeights."""
 
@@ -470,6 +604,7 @@ class LiveNetwork:
         self.client, self.wallet, self.settings, self.http = client, wallet, settings, http
         self.hotkey: str = wallet.hotkey.ss58_address
         self._neurons: dict[str, MetagraphNeuron] = {}
+        self._poison_body: tuple[PoisonTask, bytes] | None = None
 
     async def metagraph(self) -> Metagraph:
         """Read the subnet's metagraph."""
@@ -482,14 +617,18 @@ class LiveNetwork:
 
     async def neurons(self) -> Neurons:
         """Return the UIDs of the metagraph and the subnet owner's UID."""
+        return _neurons_of(await self.metagraph())
+
+    async def check_start(self, *, coordinator: bool) -> None:
+        """Refuse to start where no round could be weighted or no miner would take a task."""
         graph = await self.metagraph()
-        owner = graph.by_hotkey(graph.owner_hotkey)
-        if owner is None:
+        _neurons_of(graph)
+        if coordinator and graph.owner_hotkey != self.hotkey:
             msg = (
-                "the subnet owner's hotkey holds no UID, so weight nobody earned has nowhere to go"
+                f"the coordinator runs with the subnet owner's hotkey {graph.owner_hotkey}, "
+                f"not {self.hotkey}: miners take tasks from no other"
             )
             raise ChainError(msg)
-        return Neurons({n.hotkey: n.uid for n in graph.neurons}, owner.uid)
 
     async def miners(self) -> list[Miner]:
         """Ask every neuron with an address which tasks it takes, a few at a time."""
@@ -504,46 +643,69 @@ class LiveNetwork:
         found = await asyncio.gather(*(ask(n) for n in self._neurons.values()))
         return [miner for miner in found if miner is not None]
 
-    async def _roles(self, neuron: MetagraphNeuron) -> Miner | None:
+    async def call(
+        self, neuron: MetagraphNeuron, path: str, body: bytes | None, deadline: float
+    ) -> dict[str, JSONValue] | None:
+        """Call a miner and return its JSON reply, or None.
+
+        The whole call, reply included, must end within `deadline` seconds and the reply fit in
+        MAX_REPLY_BYTES: a miner that answers a byte at a time cannot hold up the round.
+        """
         import httpx  # noqa: PLC0415 - installed with the subnet extra
 
         from winnow.subnet.core.client import HotkeyAuth  # noqa: PLC0415 - needs the SDK
+
+        method = "GET" if body is None else "POST"
+        headers = {} if body is None else {"content-type": "application/json"}
+        try:
+            async with asyncio.timeout(deadline):
+                async with self.http.stream(
+                    method,
+                    f"http://{neuron.axon}{path}",
+                    content=body,
+                    headers=headers,
+                    auth=HotkeyAuth(self.wallet, neuron.hotkey),
+                    timeout=deadline,
+                ) as reply:
+                    data = await read_capped(reply.aiter_bytes(), MAX_REPLY_BYTES, "the reply")
+                    status = reply.status_code
+            obj = parse_json(data) if status == 200 else None  # noqa: PLR2004 - HTTP OK
+        except (TimeoutError, httpx.HTTPError, ValueError, TooLargeError) as exc:
+            log.info("miner %s did not answer %s: %s", neuron.uid, path, exc or type(exc).__name__)
+            return None
+        if not isinstance(obj, dict):
+            log.info("miner %s did not answer %s: HTTP %s", neuron.uid, path, status)
+            return None
+        return cast("dict[str, JSONValue]", obj)
+
+    async def _roles(self, neuron: MetagraphNeuron) -> Miner | None:
         from winnow.subnet.protocol import ROLES_PATH, read_roles  # noqa: PLC0415
 
+        obj = await self.call(neuron, ROLES_PATH, None, self.settings.query_timeout)
+        if obj is None:
+            return None
         try:
-            reply = await self.http.get(
-                f"http://{neuron.axon}{ROLES_PATH}",
-                auth=HotkeyAuth(self.wallet, neuron.hotkey),
-                timeout=self.settings.query_timeout,
-            )
-            obj = reply.json() if reply.status_code == 200 else None  # noqa: PLR2004 - HTTP OK
-            if not isinstance(obj, dict):
-                return None
             curates, poisons = read_roles(obj)
-        except (httpx.HTTPError, ValueError, ReceiptError) as exc:
+        except ReceiptError as exc:
             log.info("miner %s gave no roles: %s", neuron.uid, exc)
             return None
         return Miner(neuron.uid, neuron.hotkey, curate=curates, poison=poisons)
 
-    async def _post(self, miner: Miner, path: str, payload: dict[str, JSONValue]) -> object:
-        from winnow.subnet.core.client import post_signed  # noqa: PLC0415 - needs the SDK
-
+    async def _post(self, miner: Miner, path: str, body: bytes) -> dict[str, JSONValue] | None:
         neuron = self._neurons.get(miner.hotkey)
         if neuron is None:
             return None
-        timeout = self.settings.task_timeout
-        reply = await post_signed(self.http, self.wallet, neuron, path, dict(payload), timeout)
-        if not reply.ok:
-            log.info("miner %s did not answer %s: %s", miner.uid, path, reply.error)
-            return None
-        return reply.data
+        return await self.call(neuron, path, body, self.settings.task_timeout)
 
     async def poison(self, miner: Miner, task: PoisonTask) -> Recipe | None:
         """Send the poison task and read the recipe back."""
         from winnow.subnet.protocol import POISON_PATH, read_poison_reply  # noqa: PLC0415
 
-        data = await self._post(miner, POISON_PATH, task.record())
-        if not isinstance(data, dict):
+        # every poisoner of a round gets the same task, encoded once
+        if self._poison_body is None or self._poison_body[0] is not task:
+            self._poison_body = (task, encode(task.record()))
+        data = await self._post(miner, POISON_PATH, self._poison_body[1])
+        if data is None:
             return None
         try:
             return read_poison_reply(data)
@@ -555,7 +717,7 @@ class LiveNetwork:
         """Send the curate task; the miner seals its answer on chain."""
         from winnow.subnet.protocol import CURATE_PATH  # noqa: PLC0415
 
-        await self._post(miner, CURATE_PATH, task.record())
+        await self._post(miner, CURATE_PATH, encode(task.record()))
 
     async def set_weights(self, mechid: int, weights: dict[int, float]) -> bool:
         """Set weights with the starter's SetWeights call."""
@@ -583,14 +745,22 @@ class CoordinatorRounds:
     def __init__(
         self, http: httpx.AsyncClient, url: Callable[[], Awaitable[str]], timeout: float
     ) -> None:
-        """Download with `http`, giving each request `timeout` seconds."""
+        """Download with `http`, giving each request `timeout` seconds in all."""
         self.http, self.url, self.timeout = http, url, timeout
+
+    async def _get(self, url: str, cap: int, what: str) -> bytes:
+        async with asyncio.timeout(self.timeout):
+            async with self.http.stream("GET", url, timeout=self.timeout) as reply:
+                reply.raise_for_status()
+                return await read_capped(reply.aiter_bytes(), cap, what)
 
     async def published(self) -> list[int]:
         """Return the numbers the coordinator lists."""
-        reply = await self.http.get(await self.url(), timeout=self.timeout)
-        reply.raise_for_status()
-        obj = reply.json()
+        data = await self._get(await self.url(), MAX_LIST_BYTES, "the round list")
+        try:
+            obj = parse_json(data)
+        except ValueError:
+            obj = None
         numbers = obj.get("rounds") if isinstance(obj, dict) else None
         if not isinstance(numbers, list) or not all(
             isinstance(n, int) and not isinstance(n, bool) for n in numbers
@@ -602,16 +772,7 @@ class CoordinatorRounds:
     async def fetch(self, index: int) -> bytes:
         """Download one round file, refusing one larger than any round."""
         url = f"{await self.url()}/{index}"
-        timeout = self.timeout
-        data = bytearray()
-        async with self.http.stream("GET", url, timeout=timeout) as reply:
-            reply.raise_for_status()
-            async for chunk in reply.aiter_bytes():
-                data += chunk
-                if len(data) > MAX_ROUND_FILE_BYTES:
-                    msg = f"round {index} is over {MAX_ROUND_FILE_BYTES} bytes"
-                    raise RoundError(msg)
-        return bytes(data)
+        return await self._get(url, MAX_ROUND_FILE_BYTES, f"round {index}")
 
 
 async def serve_address(client: Client, wallet: Wallet, settings: WinnowSettings) -> None:
@@ -660,12 +821,15 @@ def _coordinator_app(settings: WinnowSettings) -> FastAPI:
 
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         async with bt.Subtensor(settings.network) as client, httpx.AsyncClient() as http:
+            network = LiveNetwork(client, wallet, settings, http)
+            await network.check_start(coordinator=True)
             await serve_address(client, wallet, settings)
             chain = SdkChain(client)
-            grace = math.ceil(DRAND_GRACE_SECONDS / await chain.block_time())
+            block_time = await chain.block_time()
+            grace = math.ceil(DRAND_GRACE_SECONDS / block_time)
             coordinator = Coordinator(
                 chain,
-                LiveNetwork(client, wallet, settings, http),
+                network,
                 Book.load(state, settings.ema_alpha),
                 store,
                 draft_for,
@@ -676,6 +840,8 @@ def _coordinator_app(settings: WinnowSettings) -> FastAPI:
                 settings.weights_power,
                 state,
                 grace,
+                weights_every=WEIGHTS_REFRESH_BLOCKS * block_time,
+                read_retry_seconds=block_time,
             )
             task = asyncio.create_task(coordinator.run_forever())
             yield
@@ -695,14 +861,17 @@ async def _run_independent(settings: WinnowSettings) -> None:
     state = Path(settings.state_path)
     async with bt.Subtensor(settings.network) as client, httpx.AsyncClient() as http:
         network = LiveNetwork(client, wallet, settings, http)
+        await network.check_start(coordinator=False)
+        chain = SdkChain(client)
         independent = Independent(
-            SdkChain(client),
+            chain,
             network,
             Book.load(state, settings.ema_alpha),
             settings.coordinator_hotkey,
             settings.netuid,
             settings.weights_power,
             state,
+            weights_every=WEIGHTS_REFRESH_BLOCKS * await chain.block_time(),
         )
         coordinator = settings.coordinator_hotkey
         source = CoordinatorRounds(

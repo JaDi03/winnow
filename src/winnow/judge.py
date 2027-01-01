@@ -19,7 +19,13 @@ from winnow.canonical import rows_hash
 from winnow.data import Row, load_batch, make_row
 from winnow.hygiene.contamination import clean_exam
 from winnow.receipt import ReceiptError, check_receipt, read_json
-from winnow.rounds import chain_differences, read_round_file, score_differences
+from winnow.rounds import (
+    chain_differences,
+    read_round_file,
+    registry_differences,
+    score,
+    score_differences,
+)
 from winnow.scoring import BASELINE_DRAWS
 from winnow.seeds import minhash_seed, rng_for
 
@@ -94,14 +100,26 @@ def _labeled(rows: Sequence[Row], name: str) -> None:
         raise ReceiptError(msg)
 
 
-def _subnet(round_path: Path, chain_path: Path | None) -> int:
+def _registry_lines(path: Path) -> list[dict[str, JSONValue]]:
+    lines = [json.loads(text) for text in path.read_text(encoding="utf-8").splitlines() if text]
+    if not all(isinstance(line, dict) for line in lines):
+        msg = "every line of the registry must be a JSON object"
+        raise ReceiptError(msg)
+    return lines
+
+
+def _subnet(round_path: Path, chain_path: Path | None, registry_path: Path | None) -> int:
     obj = read_json(round_path)
     closed = read_round_file(obj)
+    result = score(closed)
     differences = [] if chain_path is None else chain_differences(closed, read_json(chain_path))
-    differences += score_differences(closed, obj)
+    differences += score_differences(closed, obj, result)
+    if registry_path is not None:
+        differences += registry_differences(closed, _registry_lines(registry_path), result)
     report: dict[str, JSONValue] = {
         "match": not differences,
         "chain_checked": chain_path is not None,
+        "registry_checked": registry_path is not None,
         "differences": cast("JSONValue", differences),
     }
     sys.stdout.write(json.dumps(report, indent=2) + "\n")
@@ -122,10 +140,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     subnet = sub.add_parser("subnet", help="recompute a subnet round from its published file")
     subnet.add_argument("round_file", type=Path, help="the file the validator published")
     subnet.add_argument("--chain", type=Path, help="what the chain revealed for that round")
+    subnet.add_argument(
+        "--registry", type=Path, help="the round registry, to check that round's line in it"
+    )
     args = parser.parse_args(argv)
     try:
         if args.command == "subnet":
-            return _subnet(args.round_file, args.chain)
+            return _subnet(args.round_file, args.chain, args.registry)
         if args.command == "round":
             differences = check_receipt(read_json(args.round_file), read_json(args.receipt))
             sys.stdout.write(

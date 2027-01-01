@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from winnow.canonical import canonical_json, rows_hash
+from winnow.canonical import canonical_json, parse_json, rows_hash
 from winnow.data import Row
 from winnow.seeds import derive_seed, exam_draw, miner_permutation
 
@@ -43,6 +43,12 @@ def test_exam_draw_depends_on_pulse_and_reserve() -> None:
 def test_exam_draw_rejects_bad_input(pulse: bytes, size: int, exam: int, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         exam_draw(pulse, "h", size, exam)
+
+
+@pytest.mark.parametrize("data", [b"[" * 30_000 + b"]" * 30_000, b'{"a": NaN}', b"-Infinity", b"{"])
+def test_json_from_outside_that_cannot_be_used_is_a_value_error(data: bytes) -> None:
+    with pytest.raises(ValueError):  # noqa: PT011 - every unusable input gives this one error
+        parse_json(data)
 
 
 def test_canonical_json_is_stable() -> None:

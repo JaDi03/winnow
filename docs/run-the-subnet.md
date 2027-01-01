@@ -34,16 +34,16 @@ In a second terminal, start the independent validator:
 scripts/run.sh .state/localnet/subnet.env independent
 ```
 
-A round lasts 150 blocks, about 40 seconds here. When one closes, the coordinator logs `round 0 (A) closed at block ...`, writes `.state/rounds/0.json` and adds a line to `.state/rounds/registry.jsonl`. The independent validator logs `round 0 counted` once its own scores match. Anyone can recompute that round from the chain:
+A round lasts 170 blocks, about 45 seconds here. When one closes, the coordinator logs `round 0 (A) closed at block ...`, writes `.state/rounds/0.json` and adds a line to `.state/rounds/registry.jsonl`. It serves both over HTTP too, at `/rounds/0` and `/rounds/registry`. The independent validator logs `round 0 counted` once its own scores match. Anyone can recompute that round from the chain, and check its line in the registry:
 
 ```bash
 uv run --locked --extra subnet python -m winnow.subnet.recompute .state/rounds/0.json --network local -o .state/chain-0.json
-uv run python scripts/judge.py subnet .state/rounds/0.json --chain .state/chain-0.json
+uv run python scripts/judge.py subnet .state/rounds/0.json --chain .state/chain-0.json --registry .state/rounds/registry.jsonl
 ```
 
-`judge.py` prints `"match": true`. To stop, press Ctrl+C in both validator terminals, then run `scripts/run.sh .state/localnet/subnet.env stop` and `scripts/localnet.sh stop`.
+`judge.py` prints `"match": true`. To stop, press Ctrl+C in both validator terminals, then run `scripts/run.sh .state/localnet/subnet.env stop` and `scripts/localnet.sh stop`. `scripts/run.sh ... miners` refuses to start the miners while the ones it started before still run.
 
-The independent validator and `recompute` read each round back from the chain, starting at the block its header went in. The local nodes keep the state of only the last 256 finalized blocks, and a round spends at least 170 of them between its header and the end of its reveal window. With 0.25-second blocks that leaves about 20 seconds to read a closed round, so the independent validator can miss rounds and `recompute` has the same 20 seconds. With real 12-second blocks (`FAST_BLOCKS=0 scripts/localnet.sh`) it leaves about 17 minutes, and a round lasts 30 minutes. The public testnet endpoint still served state from a million blocks back on 2026-12-31, so this limit does not apply there.
+The independent validator and `recompute` read each round back from the chain, starting at the block its header went in. The local nodes keep the state of only the last 256 finalized blocks, and a round spends at least 190 of them between its header and the end of its reveal window. With 0.25-second blocks that leaves about 16 seconds to read a closed round, so the independent validator can miss rounds and `recompute` has the same 16 seconds. With real 12-second blocks (`FAST_BLOCKS=0 scripts/localnet.sh`) it leaves about 13 minutes, and a round lasts 34 minutes. The public testnet endpoint still served state from a million blocks back on 2026-12-31, so this limit does not apply there.
 
 ## 3. On your own subnet on testnet
 
@@ -71,7 +71,7 @@ uv run --locked --extra subnet python -m winnow.subnet.owner register --network 
 | `weights_version` | the scoring code's version, so validators on older code are refused |
 | Identity | the name Winnow, this repository and one line of description |
 
-`configure` stops before signing in four cases: the coldkey does not own the subnet, the subnet has gamma shares, the chain lacks one of these settings, or the chain's current floor for the validator share is 0.40 or more. The chain may also refuse a change, for example one made again too soon. Then `configure` prints the chain's message and exits with 1. The changes that need the refused one wait, and the others still go. Run it again later: it reads the chain first, so it only sends what is still missing. `register` skips the hotkeys already on the subnet and never pays more than `--max-burn-tao` for one registration.
+`configure` stops before signing in four cases: the coldkey does not own the subnet, the subnet has gamma shares, the chain lacks one of these settings, or the chain's current floor for the validator share is above 0.40. The chain may also refuse a change, for example one made again too soon. Then `configure` prints the chain's message and exits with 1. The changes that need the refused one wait, and the others still go. Run it again later: it reads the chain first, so it only sends what is still missing. `register` skips the hotkeys already on the subnet and never pays more than `--max-burn-tao` for one registration.
 
 Then copy `.env.example` to `.env`, fill it in and start the neurons the same way:
 
@@ -80,4 +80,13 @@ scripts/run.sh .env miners
 scripts/run.sh .env coordinator
 ```
 
-The miners publish `EXTERNAL_IP`, and the coordinator must be able to reach that address. With `auto`, they publish this machine's LAN address, which works when the coordinator runs on the same network.
+`OWNER_HOTKEY` must name the hotkey the metagraph gives as the subnet's owner hotkey. The miners take tasks only from that hotkey, and the coordinator refuses to start with any other. The miners publish `EXTERNAL_IP`, and the coordinator must be able to reach that address. With `auto`, they publish this machine's LAN address, which works when the coordinator runs on the same network. Reachable from the internet, put them behind a reverse proxy that times out slow requests and caps connections per address: uvicorn, which serves them, keeps open a connection that never sends a byte.
+
+An independent validator needs its own hotkey registered on the subnet, with enough stake for a validator permit, which the chain hands out at each epoch by stake. Register it and stake to it with `btcli`, which the Bittensor SDK installs:
+
+```bash
+uv run --locked --extra subnet btcli subnets register --network test --netuid <your netuid> --wallet <independent wallet> --wallet-hotkey <its hotkey>
+uv run --locked --extra subnet btcli stake add --network test --netuid <your netuid> --wallet <independent wallet> --hotkey <its hotkey's ss58 address> --amount-tao <stake>
+```
+
+Set `INDEPENDENT_WALLET`, `INDEPENDENT_HOTKEY` and `COORDINATOR_HOTKEY` (the owner hotkey's ss58 address) in its `.env`, then run `scripts/run.sh .env independent`. It downloads each round from the address the coordinator publishes, `EXTERNAL_IP` and `COORDINATOR_PORT`, so that address must be reachable from where the independent runs.

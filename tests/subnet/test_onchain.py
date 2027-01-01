@@ -19,16 +19,22 @@ from conftest import (
 
 from winnow.rounds import MAX_POSITIONS, chain_differences, open_round, to_bitmap
 from winnow.subnet.onchain import (
+    QUICKNET_GENESIS,
+    QUICKNET_PERIOD,
     REVEAL_WINDOW,
+    SEED_MARGIN_SECONDS,
     ChainError,
     RoundOnChain,
+    block_seconds,
     chain_file,
     close_block,
+    drand_round_at,
     header_from_payload,
     header_payload,
     read_revealed,
     revealed_bytes,
     seed_pulse,
+    seed_round,
 )
 
 if TYPE_CHECKING:
@@ -103,9 +109,18 @@ def put_drand(chain: FakeChain, pulses: Sequence[tuple[int, int, bytes]]) -> Non
         chain.set("Drand", "Pulses", [number], since, pulse_value(number, randomness))
 
 
+def header_time(seed: int) -> int:
+    """Return a header block time, in ms, whose seed round is `seed`.
+
+    The round before `seed` came out 11 s after that time, and `seed` comes out 14 s after it.
+    """
+    return (QUICKNET_GENESIS + (seed - 2) * QUICKNET_PERIOD - 11) * 1000
+
+
 def write_round(closed: Closed) -> FakeChain:
     """Put on a fake chain what an honest coordinator and its miners leave there."""
     chain = FakeChain()
+    chain.set("Timestamp", "Now", [], HEADER_BLOCK, header_time(SEED_PULSE.number))
     key = [NETUID, VALIDATOR]
     header = "0x" + header_payload(closed.sealed.header).hex()
     secret = "0x" + ROUND_SECRET.hex()
@@ -193,16 +208,54 @@ def test_the_seed_is_the_first_pulse_after_the_header_and_the_close_is_before_th
     assert run(close_block(chain, CLOSE_PULSE.number, HEADER_BLOCK, HEAD)) == CLOSE_BLOCK
 
 
-def test_a_seed_pulse_already_stored_when_the_header_went_in_shows_as_a_difference() -> None:
+def test_the_seed_pulse_comes_out_after_the_header_block_and_its_margin() -> None:
+    chain = write_round(honest_round())
+    header = run(block_seconds(chain, HEADER_BLOCK))
+    number = run(seed_round(chain, HEADER_BLOCK))
+    published = QUICKNET_GENESIS + (number - 1) * QUICKNET_PERIOD
+    before = QUICKNET_GENESIS + (number - 2) * QUICKNET_PERIOD
+    assert before <= header + SEED_MARGIN_SECONDS < published
+
+
+def test_the_quicknet_rounds_are_the_sdks() -> None:
+    timelock = pytest.importorskip("bittensor.timelock")
+    for seconds in (QUICKNET_GENESIS, 1_798_794_324.001, 1_798_794_336.0, 1_798_778_004.5):
+        assert drand_round_at(seconds) == timelock.current_round(at=seconds)
+
+
+def test_a_seed_pulse_other_than_the_header_times_shows_as_a_difference() -> None:
     closed = honest_round()
     chain = write_round(closed)
     later = SEED_PULSE.number + 1
-    chain.set("Drand", "LastStoredRound", [], HEADER_BLOCK, SEED_PULSE.number)
-    chain.set("Drand", "Pulses", [later], HEADER_BLOCK + 1, pulse_value(later, bytes(range(32))))
-    for block in range(HEADER_BLOCK + 1, CLOSE_BLOCK + 1):
+    chain.set("Timestamp", "Now", [], HEADER_BLOCK, header_time(later))
+    chain.set("Drand", "Pulses", [later], HEADER_BLOCK + 3, pulse_value(later, bytes(range(32))))
+    for block in range(HEADER_BLOCK + 3, CLOSE_BLOCK + 1):
         chain.set("Drand", "LastStoredRound", [], block, later)
     found = run(chain_file(chain, where(closed)))
     assert any(line.startswith("seed_pulse:") for line in chain_differences(closed, found))
+
+
+def test_a_header_block_without_a_timestamp_gives_no_seed() -> None:
+    chain = write_round(honest_round())
+    with pytest.raises(ChainError, match="no timestamp at block 49"):
+        run(seed_pulse(chain, HEADER_BLOCK - 1, HEAD))
+
+
+def test_revealed_commitments_read_in_the_shape_measured_on_testnet() -> None:
+    # measured on NetUID 831: a list of (0x-hex text, block) pairs, the bitmap of a
+    # 5,525-position view in 691 bytes and a recipe copy in 32, with no length prefix
+    bitmap, copy = to_bitmap(range(0, 5_525, 7), 5_525), bytes(range(32))
+    assert len(bitmap) == 691
+    chain = FakeChain()
+    reveal = CLOSE_BLOCK + 2
+    chain.set("Commitments", "CommitmentOf", [NETUID, "hk"], 70, registration(70, ["sealed"]))
+    entries = [("0x" + bitmap.hex(), reveal), ("0x" + copy.hex(), reveal)]
+    chain.set("Commitments", "RevealedCommitments", [NETUID, "hk"], reveal, entries)
+    answer = run(read_revealed(chain, NETUID, "hk", CLOSE_BLOCK, last=False))
+    sealed_copy = run(read_revealed(chain, NETUID, "hk", CLOSE_BLOCK, last=True))
+    assert answer is not None
+    assert sealed_copy is not None
+    assert (answer.data, sealed_copy.data) == (bitmap, copy)
 
 
 def test_the_answer_is_the_first_entry_in_the_window_and_the_copy_the_last() -> None:

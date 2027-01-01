@@ -1,11 +1,45 @@
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import pytest
 
 from winnow.subnet.settings import SPEC_VERSION, SettingsError, load
 
+ROOT = Path(__file__).resolve().parents[2]
+# set by scripts/run.sh for each neuron, or by the code itself, never by the operator
+SET_PER_NEURON = {
+    "BT_WALLET",
+    "BT_WALLET_HOTKEY",
+    "MINER_PROFILE",
+    "MINER_RECIPES_PATH",
+    "PORT",
+    "ROUNDS_DIR",
+    "SPEC_VERSION",
+    "STATE_PATH",
+    "WINNOW_ROLE",
+}
+# the starter's validator loop, which Winnow's validator does not run
+UNUSED = {"SAMPLE_SIZE", "STEP_SECONDS"}
 
-def test_the_defaults_run_a_coordinator_every_150_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
+
+def _example_names() -> set[str]:
+    text = (ROOT / ".env.example").read_text(encoding="utf-8")
+    return set(re.findall(r"^([A-Z_]+)=", text, flags=re.MULTILINE))
+
+
+def test_the_env_example_names_every_setting_an_operator_can_change() -> None:
+    sources = [ROOT / "src/winnow/subnet/settings.py", ROOT / "src/winnow/subnet/core/config.py"]
+    read = set()
+    for path in sources:
+        read |= set(re.findall(r'_(?:env|int|float|bool)\("([A-Z_]+)"', path.read_text("utf-8")))
+    run_sh = (ROOT / "scripts/run.sh").read_text(encoding="utf-8")
+    read |= set(re.findall(r"\$\{([A-Z_]+):[?-]", run_sh)) - {"UV_PROJECT_ENVIRONMENT"}
+    assert read - SET_PER_NEURON - UNUSED == _example_names()
+
+
+def test_the_defaults_run_a_coordinator_every_170_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in (
         "WINNOW_ROLE",
         "ROUND_BLOCKS",
@@ -17,7 +51,7 @@ def test_the_defaults_run_a_coordinator_every_150_blocks(monkeypatch: pytest.Mon
     settings = load()
     assert (settings.role, settings.round_blocks, settings.profile) == (
         "coordinator",
-        150,
+        170,
         "baseline",
     )
     assert (settings.ema_alpha, settings.weights_power) == (0.1, 2.0)

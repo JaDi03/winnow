@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Start the official local Bittensor chain in Docker, reachable only from this machine.
-#   scripts/localnet.sh                  fast blocks of 0.25 s: a 150-block round takes about 40 s
+#   scripts/localnet.sh                  fast blocks of 0.25 s: a 170-block round takes about 45 s
 #   FAST_BLOCKS=0 scripts/localnet.sh    real 12 s blocks
 #   LOCALNET_MEMORY=3g scripts/localnet.sh   cap the container's memory
 #   scripts/localnet.sh stop             remove the container

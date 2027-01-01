@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
@@ -18,6 +18,8 @@ from winnow.subnet.validator import RoundStore, rounds_app
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+
+    from winnow.subnet.miner import Work
 
 ROOT = Path(__file__).resolve().parents[2]
 CONF = (ROOT / "deploy/nginx/winnow.conf").read_text(encoding="utf-8")
@@ -80,7 +82,7 @@ def _routes(app: FastAPI) -> set[tuple[str, str]]:
         (method, route.path.replace("{index}", "7"))
         for route in app.routes
         if isinstance(route, APIRoute)
-        for method in route.methods
+        for method in route.methods or ()
     }
 
 
@@ -89,7 +91,7 @@ def _miner_routes() -> set[tuple[str, str]]:
         return SimpleNamespace(hotkey_ss58=None)
 
     app = FastAPI()
-    add_routes(app, auth, SimpleNamespace(), lambda: None)
+    add_routes(app, auth, cast("Work", SimpleNamespace()), lambda: None)
     # the starter's BaseMiner adds /health next to Winnow's routes
     return _routes(app) | {("GET", "/health")}
 

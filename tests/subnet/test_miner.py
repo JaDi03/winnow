@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import socket
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, cast
 
 import pytest
 
@@ -23,7 +23,10 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
+    from bittensor import Subtensor, Wallet
     from starlette.types import Message, Scope
+
+    from winnow.subnet.core.chain import MetagraphCache
 
 REVEAL_ROUND = 123
 
@@ -87,9 +90,11 @@ class RecordingClient:
 def _publishing_miner(axon: str, **settings: object) -> tuple[WinnowMiner, RecordingClient]:
     miner = WinnowMiner.__new__(WinnowMiner)  # no wallet to load: only the publishing step runs
     miner.settings = miner.winnow = load(external_ip="192.0.2.10", netuid=831, **settings)
-    miner.cache = SimpleNamespace(neuron=lambda _: SimpleNamespace(axon=axon))
-    miner.hotkey, miner.wallet = "hk-miner", object()
-    miner.client = client = RecordingClient()
+    neuron = SimpleNamespace(axon=axon)
+    miner.cache = cast("MetagraphCache", SimpleNamespace(neuron=lambda _: neuron))
+    miner.hotkey, miner.wallet = "hk-miner", cast("Wallet", object())
+    client = RecordingClient()
+    miner.client = cast("Subtensor", client)
     return miner, client
 
 

@@ -12,7 +12,7 @@ import asyncio
 import json
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, cast
 
 import bittensor as bt
 import numpy as np
@@ -42,6 +42,7 @@ from winnow.subnet.settings import CURATOR_PROFILES, POISONER_PROFILES, WinnowSe
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine, Sequence
 
+    from bittensor.client import Client
     from starlette.types import ASGIApp, Receive, Scope, Send
 
     from winnow.canonical import JSONValue
@@ -308,8 +309,13 @@ class WinnowMiner(BaseMiner):
         if me.axon == wanted:
             log.info("axon already published at %s", wanted)
             return
+        if self.client is None:
+            msg = "the chain client is not connected yet"
+            raise RuntimeError(msg)
+        # the starter's lifespan stores the Client that `async with bt.Subtensor(...)` returns
+        client = cast("Client", self.client)
         call = bt.ServeAxon(netuid=s.netuid, ip=s.external_ip, port=s.published_port)
-        result = await self.client.execute(call, self.wallet)
+        result = await client.execute(call, self.wallet)
         if result.success:
             log.info("published axon %s on netuid %s", wanted, s.netuid)
         else:

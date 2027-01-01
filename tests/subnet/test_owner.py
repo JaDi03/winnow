@@ -316,6 +316,10 @@ def test_the_localnet_command_takes_no_network() -> None:
     assert parser().parse_args(["localnet"]).command == "localnet"
 
 
+def test_a_local_chain_draws_from_the_sample_pool_by_default() -> None:
+    assert parser().parse_args(["localnet"]).pool_dir == "data/sn13-sample"
+
+
 def test_winnow_raw_values_are_what_the_sdk_writes() -> None:
     pytest.importorskip("bittensor")
     from bittensor import emission_weights  # noqa: PLC0415 - installed with the subnet extra

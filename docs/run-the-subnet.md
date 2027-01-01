@@ -2,29 +2,31 @@
 
 This guide runs Winnow's subnet. There is a validator that builds each round (the coordinator), the five reference miners, and an independent validator that checks every round the coordinator publishes. It runs on Linux or WSL, because the Bittensor SDK publishes no Windows build.
 
-You need [uv](https://docs.astral.sh/uv/getting-started/installation/), [Docker](https://docs.docker.com/engine/install/) for the local chain, and about 2.5 GB of free memory. Building and scoring rounds on the real data pool peaked at 2.2 GB in a test run.
+You need [uv](https://docs.astral.sh/uv/getting-started/installation/) and, for the local chain, [Docker](https://docs.docker.com/engine/install/).
 
-## 1. Install and build the data pool
+## 1. Install
 
 ```bash
 git clone https://github.com/JaDi03/winnow.git
 cd winnow
 uv sync --locked --extra subnet
-uv run --locked --extra subnet python -m winnow.subnet.sn13 data/sn13
 ```
-
-The last command downloads three pinned chunks of a public Reddit dataset from Bittensor's SN13 on Hugging Face and keeps the rows the thresholds were measured on. Then it checks the hash of the result, so every coordinator draws rounds from the same 1,848,952 rows. It took 3 minutes in a test run.
 
 ## 2. On a local chain
 
+The official local chain image runs four validator nodes in one container. In a test run they used 1.7 GiB when they started and were killed at a 2,000 MB limit within four minutes, so leave the chain more than 2 GB, plus about 1 GB for the seven neurons.
+
 ```bash
+uv run --locked --extra subnet python -m winnow.subnet.sn13 data/sn13-sample --sample
 scripts/localnet.sh
 uv run --locked --extra subnet python -m winnow.subnet.owner localnet
 scripts/run.sh .state/localnet/subnet.env miners
 scripts/run.sh .state/localnet/subnet.env coordinator
 ```
 
-`scripts/localnet.sh` starts the official local chain image (`ghcr.io/raofoundation/subtensor-localnet`) with blocks of 0.25 seconds, reachable only from this machine. `owner localnet` then creates throwaway wallets without passwords in `.state/localnet/wallets` and funds them from the local chain's development account. It registers and starts a subnet, sets it up as step 3 describes, and registers the five miners and an independent validator, which gets stake so it can set weights. It writes what the other commands need to `.state/localnet/subnet.env`.
+The first command builds the data pool the coordinator draws rounds from. It downloads three pinned chunks of a public Reddit dataset from Bittensor's SN13 on Hugging Face and keeps the rows the evaluator's thresholds were measured on. It checks that they hash to the pinned pool of 1,848,952 rows, then writes only a sample: the first 3,000 rows of each of the 12 largest communities, 36,000 rows with their own pinned hash. The sample is enough for both kinds of round and keeps the coordinator small. Only a local chain accepts it: on any other network the coordinator refuses it, because miners could learn 36,000 public rows by heart. The download took 3 minutes in a test run.
+
+`scripts/localnet.sh` starts the official local chain image (`ghcr.io/raofoundation/subtensor-localnet`) with blocks of 0.25 seconds, reachable only from this machine. It sets no memory limit unless you give one in `LOCALNET_MEMORY`: at 1,200 MB the chain stopped answering within seven minutes and the kernel killed it. `owner localnet` then creates throwaway wallets without passwords in `.state/localnet/wallets` and funds them from the local chain's development account. A new local subnet runs 10-block epochs and the chain refuses owner changes in the 10 blocks before each epoch, so `owner localnet` narrows that window to 2 blocks with the development account, which is the local chain's sudo. It registers and starts a subnet, sets it up as step 3 describes, and registers the five miners and an independent validator, which gets stake so it can set weights. It writes what the other commands need to `.state/localnet/subnet.env`.
 
 In a second terminal, start the independent validator:
 
@@ -41,11 +43,16 @@ uv run python scripts/judge.py subnet .state/rounds/0.json --chain .state/chain-
 
 `judge.py` prints `"match": true`. To stop, press Ctrl+C in both validator terminals, then run `scripts/run.sh .state/localnet/subnet.env stop` and `scripts/localnet.sh stop`.
 
+The independent validator and `recompute` read each round back from the chain, starting at the block its header went in. The local nodes keep the state of only the last 256 finalized blocks, and a round spends at least 170 of them between its header and the end of its reveal window. With 0.25-second blocks that leaves about 20 seconds to read a closed round, so the independent validator can miss rounds and `recompute` has the same 20 seconds. With real 12-second blocks (`FAST_BLOCKS=0 scripts/localnet.sh`) it leaves about 17 minutes, and a round lasts 30 minutes. The public testnet endpoint still served state from a million blocks back on 2026-12-31, so this limit does not apply there.
+
 ## 3. On your own subnet on testnet
 
 You need the coldkey that owns the subnet, and a second coldkey with five hotkeys named `skilled`, `baseline`, `cheater`, `poisoner` and `invalid`, with enough test TAO for five registrations. The miners cannot sit under the owner's coldkey: the chain burns the emission of a miner there, and `register` refuses it.
 
+The coordinator needs the full pool here. In a test run on testnet, building the pool peaked at 2,344 MB, the running coordinator held about 2,260 MB in memory and swap together, and the five miners peaked between 169 and 349 MB each. Together the coordinator and the miners need about 3,500 MB. That run fit in 2,910 MB of memory because the machine had 2 GB of swap.
+
 ```bash
+uv run --locked --extra subnet python -m winnow.subnet.sn13 data/sn13
 uv run --locked --extra subnet python -m winnow.subnet.owner configure --network test --netuid <your netuid> --wallet <owner wallet> --dry-run
 uv run --locked --extra subnet python -m winnow.subnet.owner configure --network test --netuid <your netuid> --wallet <owner wallet>
 uv run --locked --extra subnet python -m winnow.subnet.owner register --network test --netuid <your netuid> --wallet <miner wallet> --max-burn-tao 0.1

@@ -24,7 +24,7 @@ from winnow.data import DataError, Row, make_row
 from winnow.rounds import top_labels
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Collection, Iterable, Sequence
 
     from winnow.canonical import JSONValue
 
@@ -39,6 +39,11 @@ TYPE_A_CLASSES = 8
 MEASURED_TYPE_A_ROWS = 77_191
 # every validator builds the same pool from the pinned revision
 POOL_SHA256 = "58bc6be3ca7cc68b9857ee2f9df0887f13662eea00b67841732500979067e909"
+# a local chain's sample: type B rounds take 2,850 rows of one community and rotate among 12
+SAMPLE_LABELS = 12
+SAMPLE_PER_LABEL = 3_000
+SAMPLE_SHA256 = "9f91105ecce0cbb2e4e440c16e5426d564034be1be591ce76c1292858bd59437"
+LOCAL = "local"
 POOL_FILE = "pool.parquet"
 MANIFEST_FILE = "manifest.json"
 _MONTH = re.compile(r"^(\d{4})-(\d{2})")
@@ -131,22 +136,54 @@ def write_pool(rows: Sequence[Row], measured_rows: int, out_dir: Path) -> dict[s
     return manifest
 
 
-def load_pool(pool_dir: Path, expected_sha256: str = POOL_SHA256) -> list[Row]:
-    """Read a pool and refuse it when its rows are not the expected ones."""
+def sample(rows: Sequence[Row]) -> list[Row]:
+    """Return the first rows of each of the largest communities, in pool order."""
+    chosen = {label for label, _ in top_labels((r.label or "" for r in rows), SAMPLE_LABELS)}
+    taken: dict[str, int] = dict.fromkeys(chosen, 0)
+    kept: list[Row] = []
+    for row in rows:
+        label = row.label or ""
+        if label in taken and taken[label] < SAMPLE_PER_LABEL:
+            taken[label] += 1
+            kept.append(row)
+    return kept
+
+
+def accepted_pools(network: str) -> frozenset[str]:
+    """Return the pool hashes a coordinator on `network` may draw rounds from."""
+    # miners could learn 36,000 public rows by heart, so only a local chain takes the sample
+    return frozenset({POOL_SHA256, SAMPLE_SHA256} if network == LOCAL else {POOL_SHA256})
+
+
+def load_pool(pool_dir: Path, accepted: Collection[str] = (POOL_SHA256,)) -> list[Row]:
+    """Read a pool and refuse it unless its rows hash to one of the accepted pools."""
     names = ("text", "label", "source")
     table = pq.read_table(pool_dir / POOL_FILE, columns=list(names))
     texts, labels, sources = (table.column(name).to_pylist() for name in names)
     rows = [Row(*values) for values in zip(texts, labels, sources, strict=True)]
-    if rows_hash(rows) != expected_sha256:
-        msg = f"{pool_dir / POOL_FILE} is not the expected pool; build it again with this module"
+    found = rows_hash(rows)
+    if found in accepted:
+        return rows
+    if found == SAMPLE_SHA256:
+        msg = (
+            f"{pool_dir / POOL_FILE} is the sample pool, which only a local chain uses; "
+            "build the full pool with python -m winnow.subnet.sn13 data/sn13"
+        )
         raise PoolError(msg)
-    return rows
+    msg = f"{pool_dir / POOL_FILE} is not the expected pool; build it again with this module"
+    raise PoolError(msg)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Download the pinned chunks, filter them and write the pool."""
     parser = argparse.ArgumentParser(prog="python -m winnow.subnet.sn13", description=__doc__)
     parser.add_argument("out_dir", type=Path, help="folder for pool.parquet and manifest.json")
+    parser.add_argument(
+        "--sample",
+        action="store_true",
+        help=f"write only the first {SAMPLE_PER_LABEL:,} rows of the {SAMPLE_LABELS} largest "
+        "communities, the small pool a local chain may use",
+    )
     args = parser.parse_args(argv)
     kept = measurement_filter(read_chunks(HfFileSystem()))
     measured = sum(count for _, count in top_labels((c for _, c, _ in kept), TYPE_A_CLASSES))
@@ -156,10 +193,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"expected {MEASURED_TYPE_A_ROWS}\n"
         )
         return 1
-    manifest = write_pool(to_rows(kept), measured, args.out_dir)
+    rows, expected = to_rows(kept), POOL_SHA256
+    if args.sample:
+        if (found := rows_hash(rows)) != POOL_SHA256:
+            sys.stderr.write(f"the pool hash is {found}, expected {POOL_SHA256}\n")
+            return 1
+        rows, expected = sample(rows), SAMPLE_SHA256
+    manifest = write_pool(rows, measured, args.out_dir)
     sys.stdout.write(json.dumps(manifest, indent=2) + "\n")
-    if manifest["sha256"] != POOL_SHA256:
-        sys.stderr.write(f"the pool hash is {manifest['sha256']}, expected {POOL_SHA256}\n")
+    if manifest["sha256"] != expected:
+        sys.stderr.write(f"the pool hash is {manifest['sha256']}, expected {expected}\n")
         return 1
     return 0
 

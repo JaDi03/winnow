@@ -638,11 +638,11 @@ async def serve_address(client: Client, wallet: Wallet, settings: WinnowSettings
         log.warning("could not publish the address %s: %s", wanted, result.message)
 
 
-def _draw_from(pool_dir: str) -> Callable[[int, bytes], Draft]:
+def _draw_from(pool_dir: str, network: str) -> Callable[[int, bytes], Draft]:
     from winnow.rounds import Pool, draw  # noqa: PLC0415
-    from winnow.subnet.sn13 import load_pool  # noqa: PLC0415 - needs pyarrow
+    from winnow.subnet.sn13 import accepted_pools, load_pool  # noqa: PLC0415 - needs pyarrow
 
-    pool = Pool.build(load_pool(Path(pool_dir)))
+    pool = Pool.build(load_pool(Path(pool_dir), accepted_pools(network)))
     return lambda index, secret: draw(pool, index, secret)
 
 
@@ -656,7 +656,7 @@ def _coordinator_app(settings: WinnowSettings) -> FastAPI:
     store = RoundStore(Path(settings.rounds_dir))
     wallet = load_wallet(settings)
     state = Path(settings.state_path)
-    draft_for = _draw_from(settings.pool_dir)
+    draft_for = _draw_from(settings.pool_dir, settings.network)
 
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         async with bt.Subtensor(settings.network) as client, httpx.AsyncClient() as http:

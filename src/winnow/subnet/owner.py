@@ -631,6 +631,7 @@ def _localnet(args: argparse.Namespace) -> int:
                 f"INDEPENDENT_WALLET={LOCAL_INDEPENDENT}",
                 f"INDEPENDENT_HOTKEY={LOCAL_VALIDATOR_HOTKEY}",
                 f"COORDINATOR_HOTKEY={owner.hotkeypub.ss58_address}",
+                f"POOL_DIR={args.pool_dir}",
                 "",
             )
         ),
@@ -659,6 +660,9 @@ def parser() -> argparse.ArgumentParser:
     local = sub.add_parser("localnet", help="start a subnet on the local chain, with dev wallets")
     local.add_argument("--wallet-path", default=".state/localnet/wallets")
     local.add_argument("--env-out", default=".state/localnet/subnet.env")
+    local.add_argument(
+        "--pool-dir", default="data/sn13-sample", help="the pool the coordinator draws from"
+    )
     return top
 
 

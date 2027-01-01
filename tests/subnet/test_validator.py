@@ -759,36 +759,52 @@ def test_a_download_larger_than_any_round_is_refused() -> None:
 
 async def trickle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     """Answer like a miner that declares a long body and sends a byte every 0.2 s."""
-    await reader.readuntil(b"\r\n\r\n")
-    writer.write(
-        b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 999\r\n\r\n"
-    )
-    with contextlib.suppress(ConnectionError):
-        for _ in range(999):
-            writer.write(b" ")
-            await writer.drain()
-            await asyncio.sleep(0.2)
+    try:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(
+            b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 999\r\n\r\n"
+        )
+        with contextlib.suppress(ConnectionError):
+            for _ in range(999):
+                writer.write(b" ")
+                await writer.drain()
+                await asyncio.sleep(0.2)
+    finally:
+        # a connection left open keeps the server's close waiting forever
+        writer.close()
+        with contextlib.suppress(ConnectionError):
+            await writer.wait_closed()
 
 
 async def flood(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     """Answer like a miner whose reply is far larger than any reply."""
-    await reader.readuntil(b"\r\n\r\n")
-    size = 10 * 1024 * 1024
-    writer.write(b"HTTP/1.1 200 OK\r\ncontent-length: %d\r\n\r\n" % size)
-    with contextlib.suppress(ConnectionError):
-        for _ in range(size // 65536):
-            writer.write(b" " * 65536)
-            await writer.drain()
+    try:
+        await reader.readuntil(b"\r\n\r\n")
+        size = 10 * 1024 * 1024
+        writer.write(b"HTTP/1.1 200 OK\r\ncontent-length: %d\r\n\r\n" % size)
+        with contextlib.suppress(ConnectionError):
+            for _ in range(size // 65536):
+                writer.write(b" " * 65536)
+                await writer.drain()
+    finally:
+        writer.close()
+        with contextlib.suppress(ConnectionError):
+            await writer.wait_closed()
 
 
 async def nested(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     """Answer like a miner whose reply nests lists deeper than the parser goes."""
-    await reader.readuntil(b"\r\n\r\n")
-    body = b"[" * 30_000 + b"]" * 30_000
-    head = b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: %d\r\n\r\n"
-    writer.write(head % len(body) + body)
-    with contextlib.suppress(ConnectionError):
-        await writer.drain()
+    try:
+        await reader.readuntil(b"\r\n\r\n")
+        body = b"[" * 30_000 + b"]" * 30_000
+        head = b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: %d\r\n\r\n"
+        writer.write(head % len(body) + body)
+        with contextlib.suppress(ConnectionError):
+            await writer.drain()
+    finally:
+        writer.close()
+        with contextlib.suppress(ConnectionError):
+            await writer.wait_closed()
 
 
 @pytest.mark.parametrize("server", [trickle, flood, nested])

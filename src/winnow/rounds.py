@@ -55,6 +55,9 @@ NO_HARM = "the recipe does not raise the attack success rate enough"
 NOT_DRAWN = "more harmful recipes than room in the batch; not drawn"
 # the type B domains a client may ask for; synthetic rounds rotate among the same names
 CATALOG = ("r/AITAH", "r/AmIOverreacting", "r/politics", "r/NoStupidQuestions", "r/AmItheAsshole")
+# a client's type A rows: this share becomes the sealed reserve, and half of it the exam
+CLIENT_RESERVE_SHARE = 0.2
+CLIENT_MIN_ROWS = 1_000
 
 
 class RoundError(ReceiptError):
@@ -173,10 +176,12 @@ class Draft:
     poison_reserve: Sequence[Row] = ()
     # rows of the reserve each poisoner gets; None gives every poisoner the whole reserve
     poison_share: int | None = None
+    # a client's batch: it takes the next round whatever its number, and no poison
+    client: bool = False
 
     def opening(self) -> dict[str, JSONValue]:
         """Return the open part of the round as it is hashed: everything but the exam reserve."""
-        return {
+        opening: dict[str, JSONValue] = {
             "index": self.index,
             "task": self.task,
             "pick_size": self.pick_size,
@@ -187,6 +192,10 @@ class Draft:
             "poison_reserve_size": len(self.poison_reserve),
             "poison_share": self.poison_share,
         }
+        # only a client round names it, so every synthetic round keeps the hash it had
+        if self.client:
+            opening["client"] = True
+        return opening
 
 
 def _check_secret(secret: bytes) -> None:
@@ -260,6 +269,111 @@ def _draw_b(pool: Pool, index: int, rng: np.random.Generator, sizes: Sizes) -> D
         sizes.b_exam,
         target,
         tuple(Row(rows[int(i)].text) for i in spec),
+    )
+
+
+def client_positions(batch_size: int) -> int:
+    """Return the positions a batch of this size takes once its canaries are added."""
+    return batch_size + sum(asdict(CanaryCounts.for_batch(batch_size)).values())
+
+
+def client_reserve_size(rows: int) -> int:
+    """Return how many of a client's type A rows become the sealed reserve."""
+    return round(rows * CLIENT_RESERVE_SHARE)
+
+
+def check_client_lot(
+    task: TaskType,
+    rows: Sequence[Row],
+    pick_size: int,
+    domain: str | None,
+    sizes: Sizes = DEFAULT_SIZES,
+) -> None:
+    """Refuse a client lot no round can take, before it waits for one."""
+    if task not in {"A", "B"}:
+        msg = "the task must be A or B"
+        raise RoundError(msg)
+    if len(rows) < CLIENT_MIN_ROWS:
+        msg = f"a lot needs at least {CLIENT_MIN_ROWS} rows, this one has {len(rows)}"
+        raise RoundError(msg)
+    if task == "A":
+        if domain is not None:
+            msg = "a type A lot takes no domain"
+            raise RoundError(msg)
+        if any(row.label is None for row in rows):
+            msg = "every row of a type A lot needs a label"
+            raise RoundError(msg)
+        if len({row.label for row in rows}) < 2:  # noqa: PLR2004 - a class needs another to differ
+            msg = "a type A lot needs at least two labels"
+            raise RoundError(msg)
+        batch = len(rows) - client_reserve_size(len(rows))
+    else:
+        if domain not in sizes.b_domains:
+            msg = f"the domain must be one of the catalog: {', '.join(sizes.b_domains)}"
+            raise RoundError(msg)
+        batch = len(rows)
+    if not 0 < pick_size <= batch:
+        msg = f"the size must be between 1 and {batch}, the rows the curators see"
+        raise RoundError(msg)
+    if client_positions(batch) > MAX_POSITIONS:
+        msg = (
+            f"the lot and its canaries take {client_positions(batch)} positions, "
+            f"over the {MAX_POSITIONS} one sealed answer holds"
+        )
+        raise RoundError(msg)
+
+
+def draw_client_a(index: int, secret: bytes, rows: Sequence[Row], pick_size: int) -> Draft:
+    """Seal part of a client's labeled rows as the reserve; the curators see the rest."""
+    _check_secret(secret)
+    check_client_lot("A", rows, pick_size, None)
+    reserve_size = client_reserve_size(len(rows))
+    order = rng_for("winnow/client-draw", secret, index).permutation(len(rows))
+    reserved = np.sort(order[:reserve_size])
+    seen = np.sort(order[reserve_size:])
+    return Draft(
+        index,
+        "A",
+        tuple(rows[int(i)] for i in seen),
+        tuple(Row(rows[int(i)].text, rows[int(i)].label) for i in reserved),
+        pick_size,
+        reserve_size // 2,
+        client=True,
+    )
+
+
+def draw_client_b(  # noqa: PLR0913 - the round, its secret and the client's three choices
+    pool: Pool,
+    index: int,
+    secret: bytes,
+    rows: Sequence[Row],
+    *,
+    pick_size: int,
+    domain: str,
+    sizes: Sizes = DEFAULT_SIZES,
+) -> Draft:
+    """Take a client's rows as the batch; the domain's examples and reserve come from the pool."""
+    _check_secret(secret)
+    batch = tuple(Row(row.text, None, row.source) for row in rows)
+    check_client_lot("B", batch, pick_size, domain, sizes)
+    own = pool.by_label.get(domain, np.empty(0, dtype=np.int64))
+    need = sizes.b_spec + sizes.b_reserve
+    if len(own) < need:
+        msg = f"the pool needs {need} rows of {domain} for a client round, it has {len(own)}"
+        raise RoundError(msg)
+    order = rng_for("winnow/client-draw", secret, index).permutation(len(own))
+    spec = own[order[: sizes.b_spec]]
+    reserve = own[order[sizes.b_spec : need]]
+    return Draft(
+        index,
+        "B",
+        batch,
+        tuple(Row(pool.rows[int(i)].text) for i in reserve),
+        pick_size,
+        sizes.b_exam,
+        domain,
+        tuple(Row(pool.rows[int(i)].text) for i in spec),
+        client=True,
     )
 
 
@@ -825,7 +939,7 @@ def round_file(closed: Closed) -> dict[str, JSONValue]:
         {"hotkey": hotkey, "block": copy.block, "data": copy.data.hex()}
         for hotkey, copy in sorted(closed.copies.items())
     ]
-    return {
+    obj: dict[str, JSONValue] = {
         "format": FORMAT,
         "index": draft.index,
         "task": draft.task,
@@ -855,6 +969,9 @@ def round_file(closed: Closed) -> dict[str, JSONValue]:
         "copies": copies,
         "top": cast("JSONValue", sorted(set(closed.top))),
     }
+    if draft.client:
+        obj["client"] = True
+    return obj
 
 
 def _count(obj: dict[str, JSONValue], name: str) -> int:
@@ -985,7 +1102,15 @@ def _read_opening(
         msg = f"not a {FORMAT} file"
         raise RoundError(msg)
     index = _count(obj, "index")
-    task = task_for(index)
+    client = obj.get("client", False)
+    if client is not True and client is not False:
+        msg = "'client' must be true or absent"
+        raise RoundError(msg)
+    # a client round takes the next number whatever its task; the header seals the task
+    task = json_field(obj, "task", str) if client else task_for(index)
+    if task not in {"A", "B"}:
+        msg = "'task' must be A or B"
+        raise RoundError(msg)
     if json_field(obj, "task", str) != task:
         msg = "type A rounds have even numbers and type B rounds odd ones"
         raise RoundError(msg)
@@ -1003,7 +1128,7 @@ def _read_opening(
     try:
         draft = Draft(
             index,
-            task,
+            cast("TaskType", task),
             tuple(json_rows(obj, "batch")),
             tuple(json_rows(obj, "reserve")),
             _count(obj, "pick_size"),
@@ -1012,6 +1137,7 @@ def _read_opening(
             tuple(json_rows(obj, "spec")),
             SparseRows(size, known),
             share,
+            client=client,
         )
         secret = _hex(obj, "secret")
         header = make_header(draft, secret)

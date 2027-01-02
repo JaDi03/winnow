@@ -65,10 +65,11 @@ It works when the last four commands print no errors and pytest ends with `passe
 - The validator and the reference miner in `src/winnow/subnet/`. The coordinator commits each round's header on chain, sends the tasks, reads the answers the chain reveals and sets weights on both mechanisms. An independent validator checks every round the coordinator publishes against the chain, scores it again, and counts it only when both match. The coordinator and the five reference miners ran on testnet as NetUID 831. Three rounds closed there, at blocks 8,786,295, 8,786,480 and 8,786,665, and weights went to both mechanisms after each one. `judge.py` matched every round against what the chain revealed, and at the next epoch the skilled curator got an incentive of 1.0. The independent validator has run only in the tests so far.
 - One coordinator builds every round, and rotating that role among validators is not built. The independent validator takes these things from the coordinator's file that the chain does not hold: which curators got the task, which poisoners got one and which sent a recipe, the text of the reserve rows the round uses, the recipes planted in rounds it did not count, and the curators with the best running score, who decide what the poisoners earn. A dishonest coordinator could leave a curator or a poisoner out, change a recipe's rows or call a new recipe one planted before so it fails, or pick that top so a poisoner earns more.
 - Each poisoner gets its own 10,000 rows of the poison reserve. The full pool holds 7 such shares a round, so with more poisoners the round secret draws the 7 that get a task ([Run the subnet](docs/run-the-subnet.md)).
-- Every round today is synthetic. Curators see each label renamed (`class-0`, `class-1` and so on), but a type B task still names the SN13 community its exam comes from. A hotkey that also poisons gets poison tasks only in synthetic rounds, so once rounds with client data exist it could tell the two apart.
+- A curator can tell a client's round from a synthetic one. Curators see each label renamed (`class-0`, `class-1` and so on), but a type B task still names the SN13 community its exam comes from, the rows of a synthetic round are all in the public SN13 pool, and a hotkey that also poisons gets poison tasks only in synthetic rounds. A client round is scored with the same formula and weighs the same, so telling them apart earns nothing.
 - Operator commands: `python -m winnow.subnet.owner` sets up a subnet (two mechanisms, the emission split, collateral and identity), registers the miners and starts a local one. `python -m winnow.subnet.recompute` reads a round back from the chain for `judge.py`, and `scripts/` starts the local chain and the neurons. `configure` and `register` set up NetUID 831, and `recompute` read its three rounds back. On a local chain, `owner localnet` and the first two rounds ran before the chain, held to 1,200 MB, ran out of memory; [Run the subnet](docs/run-the-subnet.md) says how much it needs.
 - E16 checks the pick on a real language model, apart from the subnet. On the two closed type B rounds of NetUID 831, Pythia-14M fine-tuned on the skilled curator's pick reaches a lower exam loss than on a random pick with the same tokens: 4.371 against 4.489, and 4.471 against 4.588 ([E16](docs/e16-pythia.md)).
-- Not built yet: the CLI, the web page and the MCP server.
+- The `winnow` command sends a batch with an API key the operator makes, keeps a 10% exam of labeled text on the client's machine, and checks the receipt when the round closes ([Send a batch](docs/client.md)). The key and the rows travel over plain HTTP, since the chain publishes only an address and a port.
+- Not built yet: the web page, the MCP server, and payment with gamma or x402.
 - Every test runs on synthetic data. The thresholds were measured on public SN13 data, outside this repository.
 
 ## Built with
@@ -89,9 +90,9 @@ It works when the last four commands print no errors and pytest ends with `passe
 - **[Track 1 starter](https://github.com/abhirupinspace/Bittensor-Global-Hackathon-Track-1-Master-Repo)** (MIT): copied unchanged into `src/winnow/subnet/core/`: the miner base, the btauth/1 request signing and checks, the EMA score book and the SetWeights call.
 
 ```
-src/winnow/           batch loading, seeds, evaluators, scoring, receipts, subnet rounds and judge.py
+src/winnow/           batch loading, seeds, evaluators, scoring, receipts, subnet rounds, judge.py and the winnow command
 src/winnow/hygiene/   canaries, near-duplicates, exam contamination and poison checks
-src/winnow/subnet/    the validator, the reference miner, chain reads, operator commands and the SN13 data pool (subnet extra)
+src/winnow/subnet/    the validator, the client API, the reference miner, chain reads, operator commands and the SN13 data pool (subnet extra)
 src/winnow/subnet/core/  the Track 1 starter's code, unchanged (MIT)
 scripts/judge.py      the command that recomputes a receipt or a subnet round
 experiments/e16/      E16: Pythia-14M on Modal, curated pick against a random one (e16 extra)
@@ -103,6 +104,7 @@ tests/                one test file per module, and the example rounds in tests/
 
 ## Read more
 
+- [Send a batch](docs/client.md): the `winnow` command, from the API key to a receipt you checked yourself.
 - [Run the subnet](docs/run-the-subnet.md): on a local chain, on your own subnet on testnet, or 24/7 on an Ubuntu server.
 - [E16](docs/e16-pythia.md): Pythia-14M fine-tuned on a curated pick and on a random one of the same size, round by round, and how to reproduce it.
 

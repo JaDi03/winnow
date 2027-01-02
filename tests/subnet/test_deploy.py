@@ -12,6 +12,9 @@ pytest.importorskip("bittensor")
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
 
+from winnow.subnet.api import MAX_LOT_BYTES, add_client_routes, api_key_payer
+from winnow.subnet.api_keys import KeyBook
+from winnow.subnet.jobs import JobStore
 from winnow.subnet.miner import MAX_BODY_BYTES, OTHER_BODY_BYTES, add_routes
 from winnow.subnet.settings import PROFILES
 from winnow.subnet.validator import RoundStore, rounds_app
@@ -27,6 +30,7 @@ UNITS = ROOT / "deploy/systemd"
 SIZES = {"k": 1024, "m": 1024 * 1024}
 # the offset install-server.sh asks for in .env
 OFFSET = 10000
+JOB = "f" * 32
 
 
 def _size(value: str) -> int:
@@ -79,7 +83,7 @@ def _pick(locations: list[Location], path: str) -> Location:
 
 def _routes(app: FastAPI) -> set[tuple[str, str]]:
     return {
-        (method, route.path.replace("{index}", "7"))
+        (method, route.path.replace("{index}", "7").replace("{job_id}", JOB))
         for route in app.routes
         if isinstance(route, APIRoute)
         for method in route.methods or ()
@@ -100,7 +104,13 @@ def _coordinator_routes(tmp_path: Path) -> set[tuple[str, str]]:
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         yield
 
-    return _routes(rounds_app(RoundStore(tmp_path), lifespan))
+    # the app the coordinator serves: its rounds and the client API
+    payer = api_key_payer(KeyBook(tmp_path / "keys.json"))
+    jobs = JobStore(tmp_path / "jobs")
+    app = rounds_app(
+        RoundStore(tmp_path), lifespan, extra=lambda a: add_client_routes(a, jobs, payer, {})
+    )
+    return _routes(app)
 
 
 def _check(locations: list[Location], routes: set[tuple[str, str]]) -> None:
@@ -127,8 +137,15 @@ def test_the_proxy_forwards_exactly_the_miner_routes_with_their_methods() -> Non
 
 def test_the_proxy_forwards_exactly_the_coordinator_routes(tmp_path: Path) -> None:
     routes = _coordinator_routes(tmp_path)
-    assert ("GET", "/rounds/7") in routes
+    assert {("GET", "/rounds/7"), ("POST", "/audit"), ("GET", f"/audit/{JOB}")} <= routes
     _check(_server(8090), routes)
+
+
+def test_the_proxy_takes_a_lot_as_large_as_the_api_reads_and_no_larger() -> None:
+    audit = _pick(_server(8090), "/audit")
+    assert audit.cap == MAX_LOT_BYTES
+    assert "zone=winnow_audit burst=2" in CONF
+    assert not _pick(_server(8090), "/audit/x").forwards
 
 
 @pytest.mark.parametrize("path", ["/docs", "/openapi.json", "/redoc", "/curate/", "/rounds/x"])
@@ -148,7 +165,7 @@ def test_the_proxy_caps_each_body_at_the_miner_own_cap() -> None:
 def test_each_public_port_goes_to_its_neuron_plus_the_offset() -> None:
     for port in range(8091, 8096):
         assert f"    {port} 127.0.0.1:{port + OFFSET};" in CONF
-    assert CONF.count(f"proxy_pass http://127.0.0.1:{8090 + OFFSET};") == 3
+    assert CONF.count(f"proxy_pass http://127.0.0.1:{8090 + OFFSET};") == 6
 
 
 def _map(variable: str) -> dict[str, str]:

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, cast
 
 import pytest
 
+from winnow.subnet.api_keys import KeyBook
 from winnow.subnet.owner import (
     DONE,
     EMISSION,
@@ -24,6 +25,7 @@ from winnow.subnet.owner import (
     SubnetState,
     configure,
     local_stake,
+    main,
     narrow_freeze_window,
     parser,
     register,
@@ -32,6 +34,7 @@ from winnow.subnet.settings import PROFILES, SPEC_VERSION
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine
+    from pathlib import Path
 
     from bittensor import Wallet
     from bittensor.client import Client
@@ -448,3 +451,20 @@ def test_the_local_freeze_window_is_narrowed_once_with_sudo() -> None:
     refused = FakeSdk([answer("BadOrigin")])
     with pytest.raises(OwnerError, match="freeze window: refused: BadOrigin"):
         run(narrow_freeze_window(cast("Client", refused), alice))
+
+
+def test_the_operator_makes_lists_and_revokes_a_clients_key(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    keys = ["--keys-path", str(tmp_path / "keys.json")]
+    assert main(["api-key", "new", "ana", *keys]) == 0
+    shown = capsys.readouterr().out
+    key = shown.rsplit(" ", 1)[-1].strip()
+    assert "shown once" in shown
+    assert KeyBook(tmp_path / "keys.json").check(key) == "ana"
+    assert main(["api-key", "list", *keys]) == 0
+    assert capsys.readouterr().out == "ana\n"
+    assert main(["api-key", "revoke", "ana", *keys]) == 0
+    assert KeyBook(tmp_path / "keys.json").check(key) is None
+    assert main(["api-key", "revoke", "ana", *keys]) == STOPPED
+    assert main(["api-key", "new", *keys]) == STOPPED

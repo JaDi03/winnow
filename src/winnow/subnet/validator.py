@@ -45,6 +45,7 @@ from winnow.rounds import (
     view,
 )
 from winnow.subnet.book import CURATORS, MECHANISMS, POISONERS, Book
+from winnow.subnet.jobs import KEEP_SECONDS
 from winnow.subnet.onchain import (
     REVEAL_WINDOW,
     Chain,
@@ -237,6 +238,18 @@ class RoundStore:
         with (self.folder / REGISTRY).open("a", encoding="utf-8") as registry:
             registry.write(json.dumps(row, sort_keys=True) + "\n")
 
+    def sweep_client(self, now: float, keep_seconds: float = KEEP_SECONDS) -> list[int]:
+        """Delete the client round files written more than `keep_seconds` before `now`."""
+        folder = self.folder / CLIENT_FOLDER
+        old = [
+            path
+            for path in (folder.glob("*.json") if folder.is_dir() else ())
+            if path.stem.isdigit() and now - path.stat().st_mtime > keep_seconds
+        ]
+        for path in old:
+            path.unlink()
+        return sorted(int(path.stem) for path in old)
+
     async def published(self) -> list[int]:
         """Return the numbers of the rounds written so far, client rounds included."""
         found: set[int] = set()
@@ -321,7 +334,7 @@ class Coordinator:
         """Run rounds until stopped; a failed round is logged, never weighted, never reused."""
         if self.jobs is not None:
             for job in self.jobs.recover():
-                log.info("job %s is back in the queue after a restart", job.id)
+                log.info("job %s is %s after a restart", job.id, job.state)
         while True:
             index = self.book.next_index
             try:
@@ -353,6 +366,9 @@ class Coordinator:
             return None
         for gone in self.jobs.sweep():
             log.info("job %s left the disk a week after it ended", gone)
+        # the round file holds the client's rows too, so it leaves with the same week
+        for number in self.store.sweep_client(self.jobs.clock()):
+            log.info("client round %s left the disk a week after it closed", number)
         job = self.jobs.next_queued()
         if job is None:
             return None
@@ -410,14 +426,10 @@ class Coordinator:
         # published but missing from the book would make independents refuse every later round
         self.book.record(closed, result, neurons.uid_of)
         self.book.save(self.state_path)
-        self.store.publish(
-            index,
-            published(closed, result, place),
-            registry_row(closed, result),
-            client=draft.client,
-        )
+        file = published(closed, result, place)
+        self.store.publish(index, file, registry_row(closed, result), client=draft.client)
         if self.jobs is not None and job is not None:
-            delivery = await asyncio.to_thread(client_delivery, closed, result)
+            delivery = await asyncio.to_thread(client_delivery, closed, result, file)
             self.jobs.finish(job.id, delivery)
             log.info("job %s is done in round %s", job.id, index)
         await self.weights.set(neurons)

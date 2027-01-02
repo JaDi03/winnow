@@ -25,7 +25,8 @@ from conftest import close_round as close
 
 from winnow import rounds
 from winnow.canonical import canonical_json, row_record
-from winnow.data import Row
+from winnow.data import Row, make_row
+from winnow.hygiene.canaries import CanaryKind
 from winnow.hygiene.poison import MAX_RECIPE_ROWS, Harm, PoisonRound, Recipe, harm
 from winnow.receipt import check_receipt
 from winnow.rounds import (
@@ -728,7 +729,9 @@ def test_a_lot_no_round_can_take_is_refused_before_it_waits(
 
 def _delivered(closed: Closed) -> dict[str, JSONValue]:
     # the client gets it as JSON, the way the API sends it
-    sent = json.loads(canonical_json(rounds.client_delivery(closed, score(closed))))
+    result = score(closed)
+    file = rounds.published(closed, result, rounds.ChainPlace(831, "hk-v", CLOSE_BLOCK + 21))
+    sent = json.loads(canonical_json(rounds.client_delivery(closed, result, file)))
     return cast("dict[str, JSONValue]", sent)
 
 
@@ -752,6 +755,30 @@ def test_the_client_gets_the_best_curators_receipt_and_it_recomputes() -> None:
     coreset = {item["text"] for item in cast("list[dict[str, str]]", receipt["coreset"])}
     assert len(coreset) == 300
     assert coreset <= {r.text for r in draft.batch}
+    place = rounds.ChainPlace(831, "hk-v", CLOSE_BLOCK + 21)
+    published = rounds.published(closed, result, place)
+    assert delivery["published"] == json.loads(canonical_json(published))
+
+
+def test_a_client_never_gets_a_canary_in_its_coreset() -> None:
+    rows = client_rows_a()
+    draft = rounds.draw_client_a(4, SECRET, rows, 300)
+    sealed = open_round(draft, SECRET, SEED_PULSE)
+    near = [c for c, mark in enumerate(sealed.marks) if mark == CanaryKind.NEAR_DUP]
+    assert len(near) >= 10
+    closed = close(sealed, {"hk-a": (60, [*range(290), *near[:10]])})
+    delivery = _delivered(closed)
+    receipt, file = delivery["receipt"], delivery["round_file"]
+    assert isinstance(receipt, dict)
+    assert isinstance(file, dict)
+    assert check_receipt(file, receipt) == []
+    # the pick is scored with its canaries, and the client gets only its own rows
+    hygiene = cast("dict[str, dict[str, int]]", receipt["hygiene"])
+    assert hygiene["canaries_let_in"] == {"near_dup": 10}
+    items = cast("list[dict[str, object]]", receipt["coreset"])
+    coreset = [make_row(dict(item), n) for n, item in enumerate(items, start=1)]
+    assert len(coreset) == 290
+    assert set(coreset) <= set(rows)
 
 
 def test_a_type_b_client_receipt_recomputes_from_the_reserve_and_the_close_pulse() -> None:

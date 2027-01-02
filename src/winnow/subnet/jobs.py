@@ -173,13 +173,15 @@ class JobStore:
     def fail(self, job_id: str, reason: str) -> Job:
         """Put a job whose round failed back in the queue, or fail it after its last try."""
         with self._lock:
-            job = self._need(job_id)
-            if job.tries < MAX_TRIES:
-                job = replace(job, state="queued", round=None, reason=reason)
-            else:
-                job = replace(job, state="failed", finished=self.clock(), reason=reason)
+            job = self._retry(self._need(job_id), reason)
             self._save(job)
             return job
+
+    def _retry(self, job: Job, reason: str) -> Job:
+        # every start counts one try, whether its round failed or a restart cut it
+        if job.tries < MAX_TRIES:
+            return replace(job, state="queued", round=None, reason=reason)
+        return replace(job, state="failed", finished=self.clock(), reason=reason)
 
     def result(self, job_id: str) -> dict[str, JSONValue] | None:
         """Return a done job's receipt and round file."""
@@ -190,10 +192,10 @@ class JobStore:
         return cast("dict[str, JSONValue]", parse_json(path.read_bytes()))
 
     def recover(self) -> list[Job]:
-        """At start, put back every job a stopped round held: that round never resumes."""
+        """At start, retry every job a stopped round held, as a failed round would be."""
         with self._lock:
             back = [
-                replace(job, state="queued", round=None, reason="the validator restarted")
+                self._retry(job, "the validator restarted during its round")
                 for job in self._all()
                 if job.state == "running"
             ]

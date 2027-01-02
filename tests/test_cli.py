@@ -13,6 +13,8 @@ from conftest import CLOSE_BLOCK, ROUND_SECRET, SEED_PULSE, close_round, draft_a
 from winnow import cli
 from winnow.canonical import canonical_json, row_record
 from winnow.data import Row, make_row
+from winnow.hygiene.canaries import CanaryKind
+from winnow.receipt import make_receipt, round_from_json
 from winnow.rounds import (
     DEFAULT_SIZES,
     ChainPlace,
@@ -25,18 +27,24 @@ from winnow.rounds import (
     registry_row,
     score,
 )
+from winnow.scoring import prepare
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
     from pathlib import Path
 
     from winnow.canonical import JSONValue
-    from winnow.rounds import Draft
+    from winnow.rounds import Draft, Sealed
 
 KEY = "wnw_" + "k" * 43
 JOB = "a" * 32
 POOL_TEXTS = [f"c0 example {i} with some words" for i in range(200)]
 SIZES = replace(DEFAULT_SIZES, b_domains=("c0",), b_spec=20, b_reserve=60, b_exam=20)
+
+
+def first_rows(_: Sealed, size: int) -> list[int]:
+    """Pick the first rows of the batch, all of them the client's."""
+    return list(range(size))
 
 
 @dataclass
@@ -50,11 +58,21 @@ class Service:
     files: dict[str, bytes] = field(default_factory=dict)
     redirect: bool = False
     stolen: list[str | None] = field(default_factory=list)
+    # the common rows the curator picks, given the sealed round and the size asked
+    pick: Callable[[Sealed, int], list[int]] = first_rows
+    # what a dishonest coordinator changes in the result before sending it
+    tamper: Callable[[dict[str, JSONValue]], None] | None = None
+    # rows a dishonest coordinator leaves out of the round before its header goes on chain
+    drop_rows: int = 0
+    # the lot is kept, then the answer never reaches the client
+    lose_reply: bool = False
+    # a status the service refuses the lot with, keeping nothing
+    refuse: int | None = None
 
     def play(self, body: dict[str, JSONValue]) -> None:
         """Draw, close and score the round of this lot, and keep what the client gets."""
         items = cast("list[dict[str, object]]", body["rows"])
-        rows = [make_row(item, n) for n, item in enumerate(items, start=1)]
+        rows = [make_row(item, n) for n, item in enumerate(items, start=1)][self.drop_rows :]
         size = cast("int", body["pick_size"])
         draft: Draft
         if body["task"] == "A":
@@ -64,11 +82,13 @@ class Service:
             draft = draw_client_b(
                 pool, 0, ROUND_SECRET, rows, pick_size=size, domain="c0", sizes=SIZES
             )
-        closed = close_round(
-            open_round(draft, ROUND_SECRET, SEED_PULSE), {"hk-a": (60, range(size))}
-        )
-        delivery = client_delivery(closed, score(closed))
-        self.result = json.loads(canonical_json(delivery))
+        sealed = open_round(draft, ROUND_SECRET, SEED_PULSE)
+        closed = close_round(sealed, {"hk-a": (60, self.pick(sealed, size))})
+        result = score(closed)
+        file = published(closed, result, ChainPlace(831, "hk-validator", CLOSE_BLOCK + 21))
+        self.result = json.loads(canonical_json(client_delivery(closed, result, file)))
+        if self.tamper is not None:
+            self.tamper(self.result)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -120,9 +140,15 @@ class Handler(BaseHTTPRequestHandler):
         if service.redirect:
             self._send(307, b"{}", {"Location": "/stolen"})
             return
+        if service.refuse is not None:
+            self._json(service.refuse, {"detail": "the lot is refused"})
+            return
         service.keys_seen.append(self.headers.get("Authorization"))
         service.posted.append(body)
         service.play(body)
+        if service.lose_reply:
+            self.close_connection = True
+            return
         self._json(202, {"job": JOB, "state": "queued", "round": None})
 
 
@@ -201,8 +227,10 @@ def test_a_type_a_audit_keeps_the_exam_home_and_checks_a_real_receipt(
     report = json.loads(shown.out[shown.out.index("{") :])
     assert report["match"] is True
     assert report["coreset_rows"] == 300
+    assert "no_coreset" not in report
     assert report["your_exam"]["exam_rows"] + report["your_exam"]["exam_removed"] == 120
-    for name in ("receipt.json", "round.json", "coreset.jsonl", "job.json", "sent.jsonl"):
+    assert "winnow.subnet.recompute" in report["chain_check"][0]
+    for name in ("receipt.json", "round.json", "published.json", "coreset.jsonl", "job.json"):
         assert (folder / name).is_file()
     again = cli.main(["audit", str(lot), "--size", "300", "--yes"])
     assert again == cli.BAD_INPUT
@@ -275,6 +303,190 @@ def test_a_failed_job_says_why_and_a_refused_notice_sends_nothing(
     assert cli.main(["audit", str(lot), "--size", "300", "--yes"]) == cli.MATCH
     first, second = state.posted
     assert first == second
+
+
+def test_a_refused_notice_keeps_nothing_so_an_edited_batch_goes_as_it_is_now(
+    service: tuple[Service, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, url = service
+    log_in(url, monkeypatch)
+    lot = labeled_lot(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "no")
+    assert cli.main(["audit", str(lot), "--size", "300"]) == cli.MISMATCH
+    assert not (tmp_path / "lot.winnow").exists()
+    lines = lot.read_text("utf-8").splitlines()
+    removed = json.loads(lines[0])["text"]
+    lot.write_text("\n".join(lines[1:]) + "\n", encoding="utf-8")
+    assert cli.main(["audit", str(lot), "--size", "300", "--yes"]) == cli.MATCH
+    [body] = state.posted
+    texts = {cast("dict[str, str]", row)["text"] for row in cast("list[JSONValue]", body["rows"])}
+    exam = (tmp_path / "lot.winnow" / "exam.jsonl").read_text("utf-8")
+    assert removed not in texts
+    assert removed not in exam
+
+
+def test_a_batch_changed_after_a_failed_job_is_not_sent_in_its_place(
+    service: tuple[Service, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    state, url = service
+    log_in(url, monkeypatch)
+    lot = labeled_lot(tmp_path)
+    state.states = ["failed"]
+    assert cli.main(["audit", str(lot), "--size", "300", "--yes"]) == cli.MISMATCH
+    capsys.readouterr()
+    as_b = ["audit", str(lot), "--type", "B", "--domain", "c0", "--size", "300", "--yes"]
+    assert cli.main(as_b) == cli.BAD_INPUT
+    lines = lot.read_text("utf-8").splitlines()
+    lot.write_text("\n".join(lines[1:]) + "\n", encoding="utf-8")
+    assert cli.main(["audit", str(lot), "--size", "300", "--yes"]) == cli.BAD_INPUT
+    assert "--out" in capsys.readouterr().err
+    assert len(state.posted) == 1
+
+
+def sent_texts(body: dict[str, JSONValue]) -> set[str]:
+    return {cast("dict[str, str]", row)["text"] for row in cast("list[JSONValue]", body["rows"])}
+
+
+def test_a_lost_answer_sends_the_same_rows_again_so_no_exam_row_reaches_the_service(
+    service: tuple[Service, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, url = service
+    log_in(url, monkeypatch)
+    lot = labeled_lot(tmp_path)
+    state.lose_reply = True
+    assert cli.main(["audit", str(lot), "--size", "300", "--yes"]) == cli.BAD_INPUT
+    state.lose_reply = False
+    assert cli.main(["audit", str(lot), "--size", "300", "--yes"]) == cli.MATCH
+    first, second = state.posted
+    assert first == second
+    lines = (tmp_path / "lot.winnow" / "exam.jsonl").read_text("utf-8").splitlines()
+    exam = {json.loads(line)["text"] for line in lines}
+    assert len(exam) == 120
+    assert not exam & (sent_texts(first) | sent_texts(second))
+
+
+def test_a_lot_the_service_refused_keeps_nothing_so_the_fixed_batch_goes_as_it_is(
+    service: tuple[Service, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, url = service
+    log_in(url, monkeypatch)
+    lot = labeled_lot(tmp_path)
+    state.refuse = 422
+    assert cli.main(["audit", str(lot), "--size", "300", "--yes"]) == cli.BAD_INPUT
+    assert not (tmp_path / "lot.winnow" / "sent.jsonl").exists()
+    assert not (tmp_path / "lot.winnow" / "exam.jsonl").exists()
+    lines = lot.read_text("utf-8").splitlines()
+    removed = json.loads(lines[0])["text"]
+    lot.write_text("\n".join(lines[1:]) + "\n", encoding="utf-8")
+    state.refuse = None
+    assert cli.main(["audit", str(lot), "--size", "300", "--yes"]) == cli.MATCH
+    [body] = state.posted
+    assert removed not in sent_texts(body)
+
+
+@pytest.mark.parametrize("task", ["A", "B"])
+def test_a_round_that_left_out_some_of_the_sent_rows_is_a_mismatch(
+    task: str,
+    service: tuple[Service, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    state, url = service
+    log_in(url, monkeypatch)
+    state.drop_rows = 1
+    if task == "A":
+        args = ["audit", str(labeled_lot(tmp_path)), "--size", "300", "--yes"]
+    else:
+        rows = [Row(f"text {i} about c0 and other words") for i in range(1_001)]
+        lot = write_lot(tmp_path / "b.jsonl", rows)
+        args = ["audit", str(lot), "--type", "B", "--domain", "c0", "--size", "200", "--yes"]
+    assert cli.main(args) == cli.MISMATCH
+    out = capsys.readouterr().out
+    report = json.loads(out[out.index("{") :])
+    assert report["differences"] == ["published.json does not hold the rows you sent"]
+
+
+def near_dups_in_the_pick(sealed: Sealed, size: int) -> list[int]:
+    """Pick 10 near-duplicate canaries with the client's rows."""
+    near = [c for c, mark in enumerate(sealed.marks) if mark == CanaryKind.NEAR_DUP][:10]
+    return [*range(size - len(near)), *near]
+
+
+def test_the_coreset_holds_only_the_clients_rows_when_the_pick_let_canaries_in(
+    service: tuple[Service, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    state, url = service
+    log_in(url, monkeypatch)
+    state.pick = near_dups_in_the_pick
+    assert cli.main(["audit", str(labeled_lot(tmp_path)), "--size", "300", "--yes"]) == cli.MATCH
+    out = capsys.readouterr().out
+    report = json.loads(out[out.index("{") :])
+    assert report["coreset_rows"] == 290
+    assert report["hygiene"]["canaries_let_in"] == {"near_dup": 10}
+    assert report["your_exam"]["exam_rows"] > 0
+
+
+def test_a_round_that_gave_no_subset_exits_with_1_and_says_why(
+    service: tuple[Service, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    state, url = service
+    log_in(url, monkeypatch)
+    state.pick = lambda _, size: list(range(size - 1))
+    assert cli.main(["audit", str(labeled_lot(tmp_path)), "--size", "300", "--yes"]) == cli.MISMATCH
+    out = capsys.readouterr().out
+    report = json.loads(out[out.index("{") :])
+    assert report["match"] is True
+    assert report["coreset_rows"] == 0
+    assert report["no_coreset"]
+
+
+def _receipt_for(view_file: dict[str, JSONValue], receipt: dict[str, JSONValue]) -> JSONValue:
+    # a receipt that recomputes from the view it came with, for a curator who did not win
+    rnd = round_from_json(view_file)
+    positions = cast("list[int]", receipt["positions"])
+    return make_receipt(prepare(rnd), view_file, str(receipt["hotkey"]), positions)
+
+
+@pytest.mark.parametrize("change", ["scores", "receipt", "index"])
+def test_a_result_the_published_file_does_not_give_is_a_mismatch(
+    change: str,
+    service: tuple[Service, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    state, url = service
+    log_in(url, monkeypatch)
+
+    def tamper(result: dict[str, JSONValue]) -> None:
+        file = cast("dict[str, JSONValue]", result["published"])
+        if change == "scores":
+            scores = cast("dict[str, dict[str, dict[str, JSONValue]]]", file["scores"])
+            scores["curators"]["hk-a"]["score"] = 0.99
+        elif change == "index":
+            file["index"] = 7
+        else:
+            view_file = cast("dict[str, JSONValue]", result["round_file"])
+            receipt = cast("dict[str, JSONValue]", result["receipt"])
+            other = {**receipt, "hotkey": "hk-b"}
+            result["receipt"] = json.loads(canonical_json(_receipt_for(view_file, other)))
+
+    state.tamper = tamper
+    assert cli.main(["audit", str(labeled_lot(tmp_path)), "--size", "300", "--yes"]) == cli.MISMATCH
+    out = capsys.readouterr().out
+    report = json.loads(out[out.index("{") :])
+    assert report["match"] is False
+    assert report["differences"]
 
 
 def test_a_redirect_never_carries_the_key_elsewhere(

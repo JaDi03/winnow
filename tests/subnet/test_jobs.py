@@ -83,6 +83,20 @@ def test_a_restart_puts_back_the_job_a_stopped_round_held(tmp_path: Path) -> Non
     assert (back.state, back.round, back.tries) == ("queued", None, 1)
 
 
+def test_a_restart_counts_the_try_it_cut_so_a_lot_that_stops_the_validator_ends(
+    tmp_path: Path,
+) -> None:
+    jobs = store(tmp_path)
+    job = jobs.add("api_key:ana", "A", 1, None, ROWS)
+    for attempt in range(1, MAX_TRIES + 1):
+        jobs.start(job.id, attempt)
+        [job] = store(tmp_path).recover()
+    assert (job.state, job.tries) == ("failed", MAX_TRIES)
+    assert job.reason == "the validator restarted during its round"
+    assert jobs.next_queued() is None
+    assert store(tmp_path).recover() == []
+
+
 def test_the_oldest_queued_job_goes_first(tmp_path: Path) -> None:
     clock = Clock()
     jobs = store(tmp_path, clock)

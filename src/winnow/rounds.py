@@ -1289,15 +1289,23 @@ def registry_row(closed: Closed, result: Result) -> dict[str, JSONValue]:
     return row
 
 
-def client_delivery(closed: Closed, result: Result) -> dict[str, JSONValue]:
-    """Return what a client gets: the best curator's receipt and the file that recomputes it.
+def client_delivery(
+    closed: Closed, result: Result, file: dict[str, JSONValue]
+) -> dict[str, JSONValue]:
+    """Return what a client gets: the best curator's receipt and the files that recompute it.
 
-    The best curator is the one with the highest score in this round, ties broken by hotkey.
-    A pick the hygiene gates refused carries no coreset, and its score's reason says why.
+    `file` is the round as the coordinator published it: the client rebuilds the receipt from it
+    and compares it with the chain, as anyone does with a public round. The best curator is the
+    one with the highest score in this round, ties broken by hotkey. A pick the hygiene gates
+    refused carries no coreset, and its score's reason says why.
     """
     sealed = closed.sealed
     ranked = sorted(result.curators.items(), key=lambda item: (-item[1].score, item[0]))
-    out: dict[str, JSONValue] = {"round": sealed.draft.index, "task": sealed.draft.task}
+    out: dict[str, JSONValue] = {
+        "round": sealed.draft.index,
+        "task": sealed.draft.task,
+        "published": file,
+    }
     if not ranked:
         out.update(receipt=None, round_file=None, note="no curator got this round")
         return out

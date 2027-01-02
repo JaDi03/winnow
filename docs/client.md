@@ -49,7 +49,7 @@ uv run winnow audit batch.jsonl --type B --domain r/AITAH --size 500
 
 Before anything leaves your machine, the command tells you that anonymous miners will see the rows you send, and shows a reference price of $5 for every 100,000 rows. Nothing is charged with an API key. Type `yes` to send, or pass `--yes`.
 
-In type A, the command first sets aside 10% of your rows, drawn at random on your machine, as your own exam. It writes them to `batch.winnow/exam.jsonl` and never sends them. What it sends goes to `batch.winnow/sent.jsonl`.
+In type A, the command first sets aside 10% of your rows, drawn at random on your machine, as your own exam, and never sends them. Once you accept, and just before sending, it writes that exam to `batch.winnow/exam.jsonl` and what it sends to `batch.winnow/sent.jsonl`. If the service refuses the batch, the command removes both, and the next try reads your file again. If the service's answer never arrives, the next try sends the same rows with the same exam kept back, so no row of your exam reaches the service.
 
 ## What the service does with it
 
@@ -63,11 +63,16 @@ Only the curators of your round and the validators with a permit on the subnet s
 
 When the round closes, the command saves into `batch.winnow/`:
 
-- `coreset.jsonl`: the rows the best curator of the round picked, the subset to train on;
+- `coreset.jsonl`: the rows of your batch that the best curator of the round picked, the subset to train on. The canaries the validator added are never in it, even when the pick let some in;
 - `receipt.json`: that curator's score, the gain over random picks of the same size, what the hygiene layers caught (duplicates, canaries, leaks) and the value of each source;
-- `round.json`: everything needed to recompute the receipt.
+- `round.json`: that curator's view of the round, everything needed to recompute the receipt;
+- `published.json`: the round as the coordinator published it when it closed.
 
-It then recomputes the receipt from `round.json` and prints whether every number matches. In type A it also scores the subset on your own exam, against 8 random picks of the same size from what you sent, and prints that under `your_exam`. A curator whose pick let in canaries, duplicates or leaks gets no subset, and the receipt's score says why.
+It then recomputes the receipt from `round.json`. It also checks that `published.json` holds exactly the rows you sent, rebuilds the whole round from it, scores every curator again, and checks that the receipt and the view it got are the ones that file gives. It prints whether every number matches. In type A it also scores the subset on your own exam, against 8 random picks of the same size from what you sent, and prints that under `your_exam`.
+
+There is no subset when the best curator's pick does not beat random picks of its size by more than their noise, or when it is refused. A pick is refused when it breaks its size or its token budget, or lets in exact duplicates, spam or leaks. The report then says why under `no_coreset`, and the command exits with 1.
+
+The command cannot read the chain, since it does not install the subnet's SDK. On Linux or WSL with the `subnet` extra, the two commands it prints under `chain_check` compare `published.json` with what the chain holds for your round: its header, the drand pulses, the secret and each curator's answer. Replace `NETWORK` with the subnet's network (`test`, `finney` or a `ws://` address). With that, you check your round without trusting the coordinator.
 
 If the command stops while it waits, start it again with the job id it printed:
 
@@ -75,7 +80,7 @@ If the command stops while it waits, start it again with the job id it printed:
 uv run winnow audit batch.jsonl --size 500 --job <job id>
 ```
 
-A round that cannot finish puts your job back in the queue once. If the second try fails too, the command says so, and you send the batch again: it sends the same rows and keeps the same exam.
+A round that cannot finish, or a restart of the coordinator during it, puts your job back in the queue once. If the second try fails too, the command says so, and you send the batch again: it sends the same rows and keeps the same exam. If you changed the file since, or the type, it refuses and asks you to put the batch back or send the new one from another folder with `--out`.
 
 ## Check anything yourself
 
@@ -87,7 +92,7 @@ uv run winnow verify --all --server http://<service address>:8090
 
 The first recomputes a receipt. The other two download the rounds the subnet published and recompute every score, checking each one against its line in the registry. They check the file, not the chain: comparing it with what the chain revealed needs `python -m winnow.subnet.recompute`, which runs on Linux or WSL with the `subnet` extra ([Run the subnet](run-the-subnet.md)). Client rounds are not public, so `--all` skips them and says so.
 
-Every command exits with 0 when the numbers match. It exits with 1 when they do not, when a job fails or when you do not accept the notice, and with 2 when an input, the service's answer or the connection did not work.
+Every command exits with 0 when the numbers match. It exits with 1 when they do not, when a job fails, when the round gave no subset or when you do not accept the notice, and with 2 when an input, the service's answer or the connection did not work.
 
 ## Limits
 

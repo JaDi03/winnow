@@ -149,6 +149,6 @@ Clients send batches with an API key ([Send a batch](client.md)). Make one for e
 uv run --locked --extra subnet python -m winnow.subnet.owner api-key new <name>
 ```
 
-It prints the key once. Hand it to the client with the service address, `http://<EXTERNAL_IP>:8090`. The coordinator keeps only the SHA-256 hash of each key, in `API_KEYS_PATH`, and reads that file on every request: `api-key revoke <name>` takes effect at once, and `api-key list` prints the names. If `.env` moves `API_KEYS_PATH`, pass the same path with `--keys-path`. Each key holds at most 3 batches at a time, and the coordinator at most 50. A batch takes the next round in place of a synthetic one, and its rows stay in `JOBS_DIR` until the first round that starts a week after its job ends.
+It prints the key once. Hand it to the client with the service address, `http://<EXTERNAL_IP>:8090`. The coordinator keeps only the SHA-256 hash of each key, in `API_KEYS_PATH`, and reads that file on every request: `api-key revoke <name>` takes effect at once, and `api-key list` prints the names. If `.env` moves `API_KEYS_PATH`, pass the same path with `--keys-path`. Each key holds at most 3 batches at a time, and the coordinator at most 50. A batch takes the next round in place of a synthetic one. Its rows stay in `JOBS_DIR`, and its round file in the `client` folder of `ROUNDS_DIR`, until the first round that starts a week after its job ends.
 
 To update, run `git pull` and then `scripts/install-server.sh` again. To stop every neuron, run `sudo systemctl stop winnow.target`.

@@ -9,18 +9,20 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import numpy as np
 
 from winnow import eval_a
-from winnow.canonical import rows_hash
+from winnow.canonical import canonical_json, rows_hash
 from winnow.data import Row, load_batch, make_row
 from winnow.hygiene.contamination import clean_exam
-from winnow.receipt import ReceiptError, check_receipt, read_json
+from winnow.receipt import ReceiptError, check_receipt, json_rows, read_json
 from winnow.rounds import (
     chain_differences,
+    client_delivery,
     read_round_file,
     registry_differences,
     score,
@@ -127,6 +129,40 @@ def subnet_report(
         "registry_checked": registry is not None,
         "differences": cast("JSONValue", differences),
     }
+
+
+def _holds_the_lot(file: dict[str, JSONValue], sent: Sequence[Row]) -> bool:
+    batch = json_rows(file, "batch")
+    if file.get("task") == "B":
+        return Counter(batch) == Counter(sent)
+    # type A: the curators saw part of the rows as sent, and the reserve sealed the rest
+    seen = [*batch, *json_rows(file, "reserve")]
+    labeled = Counter((r.text, r.label) for r in seen) == Counter((r.text, r.label) for r in sent)
+    return labeled and Counter(batch) <= Counter(sent)
+
+
+def client_differences(
+    file: dict[str, JSONValue],
+    receipt: dict[str, JSONValue],
+    round_file: dict[str, JSONValue],
+    sent: Sequence[Row],
+) -> list[str]:
+    """Rebuild a client round from its published file; list what differs from what was sent.
+
+    The file must hold exactly the rows the client sent. Every score is then recomputed, and
+    the receipt and the curator's view: a client who holds the published file needs nothing
+    else from the coordinator, and compares it with the chain.
+    """
+    if not _holds_the_lot(file, sent):
+        return ["published.json does not hold the rows you sent"]
+    closed = read_round_file(file)
+    result = score(closed)
+    differences = score_differences(closed, file, result)
+    fresh = client_delivery(closed, result, file)
+    for name, given in (("receipt", receipt), ("round_file", round_file)):
+        if canonical_json(fresh[name]) != canonical_json(given):
+            differences.append(f"{name}: not the one the published round file gives")
+    return differences
 
 
 def _subnet(round_path: Path, chain_path: Path | None, registry_path: Path | None) -> int:

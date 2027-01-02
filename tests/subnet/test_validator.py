@@ -13,7 +13,9 @@ import numpy as np
 import pytest
 from conftest import draft_a, make_labeled
 
+from winnow.canonical import canonical_json, parse_json
 from winnow.data import Row
+from winnow.judge import client_differences
 from winnow.receipt import check_receipt
 from winnow.rounds import (
     RoundError,
@@ -24,7 +26,7 @@ from winnow.rounds import (
     to_bitmap,
 )
 from winnow.subnet.book import CURATORS, POISONERS, Book
-from winnow.subnet.jobs import JobStore
+from winnow.subnet.jobs import KEEP_SECONDS, JobStore
 from winnow.subnet.onchain import QUICKNET_GENESIS, QUICKNET_PERIOD, REVEAL_WINDOW, ChainError
 from winnow.subnet.profiles import curate, make_recipe
 from winnow.subnet.validator import (
@@ -717,6 +719,13 @@ def test_a_client_lot_takes_the_next_round_and_gets_a_receipt_that_recomputes(
     store = coordinator.store
     assert not store.path(0).exists()
     assert store.is_client(0)
+    # the client gets the file that was published, so it can check it against the chain
+    sent = cast("dict[str, JSONValue]", delivery["published"])
+    served = cast("JSONValue", parse_json(run(store.fetch(0))))
+    assert canonical_json(sent) == canonical_json(served)
+    assert client_differences(sent, receipt, file, client_lot()) == []
+    lot = client_lot()
+    assert client_differences(sent, receipt, file, lot[1:]) != []
     assert run(store.published()) == [0]
     line = json.loads((store.folder / "registry.jsonl").read_text("utf-8"))
     assert line["client"] is True
@@ -825,6 +834,26 @@ def test_a_failed_client_round_puts_the_lot_back_once_then_fails_it(tmp_path: Pa
     assert coordinator.book.next_index == 2
 
 
+def test_a_client_round_file_leaves_the_disk_with_the_same_week_as_its_job(
+    tmp_path: Path,
+) -> None:
+    coordinator, jobs = with_jobs(tmp_path)
+    job = jobs.add("api_key:ana", "A", 300, None, client_lot())
+    run(coordinator.run_round())
+    store = coordinator.store
+    assert store.is_client(0)
+    written = store.client_path(0).stat().st_mtime
+    assert store.sweep_client(written + KEEP_SECONDS) == []
+    # a round that starts a week after the job ended takes both away
+    later = written + KEEP_SECONDS + 60
+    jobs.clock = lambda: later
+    run(coordinator.run_round())
+    assert not store.is_client(0)
+    assert jobs.get(job.id, "api_key:ana") is None
+    assert run(store.published()) == [1]
+    assert store.path(1).is_file()
+
+
 def test_a_lot_a_stopped_round_held_is_queued_again_when_the_coordinator_starts(
     tmp_path: Path,
 ) -> None:
@@ -841,6 +870,13 @@ def test_a_lot_a_stopped_round_held_is_queued_again_when_the_coordinator_starts(
     back = jobs.get(job.id, "api_key:ana")
     assert back is not None
     assert back.state == "queued"
+    # a lot whose round stops the validator again fails instead of waiting at the head forever
+    jobs.start(job.id, 1)
+    with pytest.raises(asyncio.CancelledError):
+        run(coordinator.run_forever())
+    ended = jobs.get(job.id, "api_key:ana")
+    assert ended is not None
+    assert (ended.state, ended.tries) == ("failed", 2)
 
 
 def live_network(graph: object, hotkey: str = COORDINATOR) -> LiveNetwork:

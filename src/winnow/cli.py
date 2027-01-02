@@ -23,13 +23,14 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn, cast
 
 from winnow.canonical import row_record
 from winnow.data import DataError, Row, load_batch, make_row
-from winnow.judge import measure_local, registry_lines, subnet_report
+from winnow.judge import client_differences, measure_local, registry_lines, subnet_report
 from winnow.receipt import ReceiptError, check_receipt, read_json
 from winnow.rounds import DEFAULT_SIZES, RoundError, check_client_lot
 
@@ -51,6 +52,8 @@ MAX_ROUND_BYTES = 16 * _MIB
 MAX_REGISTRY_BYTES = 64 * _MIB
 MAX_SMALL_BYTES = 1 * _MIB
 JOB_ID = re.compile(r"[0-9a-f]{32}")
+# the HTTP statuses of a request the service refused before keeping anything
+REFUSED = range(400, 500)
 NOTICE = (
     "Anonymous miners on the subnet will see the {sent} rows you send, and validators with a "
     "permit will see the round. Send nothing you cannot share with strangers."
@@ -58,12 +61,12 @@ NOTICE = (
 
 
 class CliError(Exception):
-    """A failure the CLI reports in one line, with its exit code."""
+    """A failure the CLI reports in one line, with its exit code and any HTTP status."""
 
-    def __init__(self, message: str, code: int = BAD_INPUT) -> None:
-        """Keep the message and the exit code."""
+    def __init__(self, message: str, code: int = BAD_INPUT, status: int | None = None) -> None:
+        """Keep the message, the exit code and the status the service answered, if any."""
         super().__init__(message)
-        self.code = code
+        self.code, self.status = code, status
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -168,7 +171,7 @@ def _call(  # noqa: PLR0913 - one HTTP call: where, how, who and how much to rea
             raw: bytes = reply.read(cap + 1)
     except urllib.error.HTTPError as exc:
         msg = f"{method} {urllib.parse.urlsplit(url).path}: {exc.code} {_detail(exc)}"
-        raise CliError(msg) from None
+        raise CliError(msg, status=exc.code) from None
     except (urllib.error.URLError, OSError) as exc:
         reason = getattr(exc, "reason", exc)
         msg = f"cannot reach {url}: {reason}"
@@ -236,28 +239,33 @@ def _split_exam(rows: Sequence[Row]) -> tuple[list[Row], list[Row]]:
     return sent, exam
 
 
-def _prepare(args: argparse.Namespace, folder: Path) -> tuple[list[Row], list[Row]]:
-    """Load the batch, keep the exam apart, and write both before anything is sent."""
-    sent_path, exam_path = folder / "sent.jsonl", folder / "exam.jsonl"
-    if sent_path.is_file():
-        # a send that failed before: send the same rows, with the same exam kept back
-        _say(f"sending the rows kept in {folder} from the earlier try")
-        sent = list(load_batch(sent_path))
-        exam = list(load_batch(exam_path)) if exam_path.is_file() else []
-        return sent, exam
+def _prepare(args: argparse.Namespace, folder: Path) -> tuple[list[Row], list[Row], bool]:
+    """Load the batch and keep the exam apart; say whether this split was sent before.
+
+    The split reaches the disk just before it is sent and leaves it only when the service
+    refuses it, so rows kept there may have reached the service.
+    """
     try:
         rows = load_batch(Path(args.lot))
     except (DataError, OSError) as exc:
         raise CliError(str(exc)) from None
-    if args.type == "A":
-        sent, exam = _split_exam(rows)
-    else:
-        sent, exam = [Row(r.text, None, r.source) for r in rows], []
-    folder.mkdir(parents=True, exist_ok=True)
-    if exam:
-        _write_rows(exam_path, exam)
-    _write_rows(sent_path, sent)
-    return sent, exam
+    wanted = list(rows) if args.type == "A" else [Row(r.text, None, r.source) for r in rows]
+    sent_path, exam_path = folder / "sent.jsonl", folder / "exam.jsonl"
+    if not sent_path.is_file():
+        if args.type == "A":
+            sent, exam = _split_exam(rows)
+            return sent, exam, False
+        return wanted, [], False
+    # the same rows go again, with the same exam kept back, and only if they are this batch
+    sent = list(load_batch(sent_path))
+    exam = list(load_batch(exam_path)) if exam_path.is_file() else []
+    if Counter(sent + exam) != Counter(wanted):
+        msg = (
+            f"{args.lot} is not the type {args.type} batch {folder} sent before: put that "
+            "batch back, or send this one from a new folder with --out"
+        )
+        raise CliError(msg)
+    return sent, exam, True
 
 
 def _confirm(sent: int, exam: int, *, yes: bool) -> None:
@@ -296,7 +304,9 @@ def audit(args: argparse.Namespace) -> int:
             msg = f"this service takes these domains: {', '.join(served)}"
             raise CliError(msg)
     domain = args.domain if task == "B" else None
-    sent, exam = _prepare(args, folder)
+    sent, exam, again = _prepare(args, folder)
+    if again:
+        _say(f"sending again the rows {folder} sent before, with the same exam kept back")
     try:
         # the service's own domain list decides, not the one this copy of the code ships
         check_client_lot(task, sent, args.size, domain, replace(DEFAULT_SIZES, b_domains=served))
@@ -310,6 +320,42 @@ def audit(args: argparse.Namespace) -> int:
         "rows": [cast("JSONValue", row_record(r)) for r in sent],
         "accepted": True,
     }
+    job_id = _send(server, key, body, folder, None if again else (sent, exam))
+    saved = {"job": job_id, "server": server, "task": task, "pick_size": args.size}
+    job_path.write_text(json.dumps({**saved, "domain": domain}) + "\n", encoding="utf-8")
+    _say(f"sent as job {job_id}; if this stops, wait again with --job {job_id}")
+    return _wait(server, key, folder, job_id)
+
+
+def _send(
+    server: str,
+    key: str,
+    body: dict[str, JSONValue],
+    folder: Path,
+    split: tuple[list[Row], list[Row]] | None,
+) -> str:
+    """Send the lot; a split not sent before is kept first, and dropped if the service refuses it.
+
+    Kept before sending, so a lost answer makes the next try send the same rows: no row of the
+    exam ever reaches the service.
+    """
+    if split is not None:
+        sent, exam = split
+        folder.mkdir(parents=True, exist_ok=True)
+        if exam:
+            _write_rows(folder / "exam.jsonl", exam)
+        _write_rows(folder / "sent.jsonl", sent)
+    try:
+        return _post(server, key, body)
+    except CliError as exc:
+        # a 4xx means the service kept nothing; anything else may have reached it
+        if split is not None and exc.status in REFUSED:
+            for name in ("sent.jsonl", "exam.jsonl"):
+                (folder / name).unlink(missing_ok=True)
+        raise
+
+
+def _post(server: str, key: str, body: dict[str, JSONValue]) -> str:
     job = _json(
         _call("POST", server + "/audit", MAX_SMALL_BYTES, key=key, body=body, expect=202), "job"
     )
@@ -317,10 +363,7 @@ def audit(args: argparse.Namespace) -> int:
     if not isinstance(job_id, str) or not JOB_ID.fullmatch(job_id):
         msg = "the service did not return a job id"
         raise CliError(msg)
-    saved = {"job": job_id, "server": server, "task": task, "pick_size": args.size}
-    job_path.write_text(json.dumps({**saved, "domain": domain}) + "\n", encoding="utf-8")
-    _say(f"sent as job {job_id}; if this stops, wait again with --job {job_id}")
-    return _wait(server, key, folder, job_id)
+    return job_id
 
 
 def _resume(job_path: Path, job_id: str) -> str:
@@ -364,15 +407,26 @@ def _finish(folder: Path, job: dict[str, JSONValue]) -> int:
     if not isinstance(result, dict):
         msg = "the finished job has no result"
         raise CliError(msg)
-    receipt, round_file = result.get("receipt"), result.get("round_file")
+    receipt, round_file, file = (result.get(k) for k in ("receipt", "round_file", "published"))
+    if not isinstance(file, dict):
+        msg = "the finished job has no published round file"
+        raise CliError(msg)
+    file_path = folder / "published.json"
+    file_path.write_text(json.dumps(file) + "\n", encoding="utf-8")
     if not isinstance(receipt, dict) or not isinstance(round_file, dict):
         msg = f"round {job.get('round')} gave no receipt: {result.get('note')}"
         raise CliError(msg, MISMATCH)
     (folder / "receipt.json").write_text(json.dumps(receipt) + "\n", encoding="utf-8")
     (folder / "round.json").write_text(json.dumps(round_file) + "\n", encoding="utf-8")
     differences = check_receipt(round_file, receipt)
+    sent = load_batch(folder / "sent.jsonl")
+    if file.get("index") != job.get("round") or file.get("client") is not True:
+        differences.append("published.json is not the client round of this job")
+    else:
+        differences += client_differences(file, receipt, round_file, sent)
     coreset = _coreset(receipt)
     _write_rows(folder / "coreset.jsonl", coreset)
+    chain_path = folder / "chain.json"
     report: dict[str, JSONValue] = {
         "job": job.get("job"),
         "round": job.get("round"),
@@ -385,13 +439,24 @@ def _finish(folder: Path, job: dict[str, JSONValue]) -> int:
         "match": not differences,
         "differences": cast("JSONValue", differences),
         "saved_in": str(folder),
+        # the chain is read with the subnet's SDK, which this command does not install
+        "chain_check": [
+            (
+                "uv run --locked --extra subnet python -m winnow.subnet.recompute "
+                f"{file_path} --network NETWORK -o {chain_path}"
+            ),
+            f"uv run python scripts/judge.py subnet {file_path} --chain {chain_path}",
+        ],
     }
+    score_obj = receipt.get("score")
+    if not coreset:
+        why = score_obj.get("reason") if isinstance(score_obj, dict) else None
+        report["no_coreset"] = why or "no row of the pick is a row of your batch"
     exam_path = folder / "exam.jsonl"
     if coreset and exam_path.is_file():
-        sent, exam = load_batch(folder / "sent.jsonl"), load_batch(exam_path)
-        report["your_exam"] = measure_local(sent, coreset, exam)
+        report["your_exam"] = measure_local(sent, coreset, load_batch(exam_path))
     _report(report)
-    return MISMATCH if differences else MATCH
+    return MATCH if coreset and not differences else MISMATCH
 
 
 def _coreset(receipt: dict[str, JSONValue]) -> list[Row]:

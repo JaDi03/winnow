@@ -100,30 +100,43 @@ def _labeled(rows: Sequence[Row], name: str) -> None:
         raise ReceiptError(msg)
 
 
-def _registry_lines(path: Path) -> list[dict[str, JSONValue]]:
-    lines = [json.loads(text) for text in path.read_text(encoding="utf-8").splitlines() if text]
+def registry_lines(text: str) -> list[dict[str, JSONValue]]:
+    """Read the round registry: one JSON object a line."""
+    lines = [json.loads(line) for line in text.splitlines() if line]
     if not all(isinstance(line, dict) for line in lines):
         msg = "every line of the registry must be a JSON object"
         raise ReceiptError(msg)
     return lines
 
 
-def _subnet(round_path: Path, chain_path: Path | None, registry_path: Path | None) -> int:
-    obj = read_json(round_path)
+def subnet_report(
+    obj: dict[str, JSONValue],
+    chain: dict[str, JSONValue] | None = None,
+    registry: list[dict[str, JSONValue]] | None = None,
+) -> dict[str, JSONValue]:
+    """Recompute a published subnet round and say whether every number in it matches."""
     closed = read_round_file(obj)
     result = score(closed)
-    differences = [] if chain_path is None else chain_differences(closed, read_json(chain_path))
+    differences = [] if chain is None else chain_differences(closed, chain)
     differences += score_differences(closed, obj, result)
-    if registry_path is not None:
-        differences += registry_differences(closed, _registry_lines(registry_path), result)
-    report: dict[str, JSONValue] = {
+    if registry is not None:
+        differences += registry_differences(closed, registry, result)
+    return {
         "match": not differences,
-        "chain_checked": chain_path is not None,
-        "registry_checked": registry_path is not None,
+        "chain_checked": chain is not None,
+        "registry_checked": registry is not None,
         "differences": cast("JSONValue", differences),
     }
+
+
+def _subnet(round_path: Path, chain_path: Path | None, registry_path: Path | None) -> int:
+    chain = None if chain_path is None else read_json(chain_path)
+    registry = (
+        None if registry_path is None else registry_lines(registry_path.read_text(encoding="utf-8"))
+    )
+    report = subnet_report(read_json(round_path), chain, registry)
     sys.stdout.write(json.dumps(report, indent=2) + "\n")
-    return MISMATCH if differences else MATCH
+    return MATCH if report["match"] else MISMATCH
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -51,6 +51,7 @@ if TYPE_CHECKING:
     from winnow.canonical import JSONValue
     from winnow.hygiene.poison import Harm, PoisonRound, Recipe
     from winnow.rounds import Draft, Result
+    from winnow.subnet.core.chain import MetagraphCache
     from winnow.subnet.jobs import Job
     from winnow.subnet.onchain import Chain, ChainRound, RoundOnChain
     from winnow.subnet.protocol import CurateTask, PoisonTask
@@ -754,6 +755,59 @@ def test_only_a_permitted_validator_downloads_a_client_round(tmp_path: Path) -> 
         assert sent.status_code == 200
         assert sent.content == run(store.fetch(0))
         assert sent.headers["cache-control"] == "no-store"
+
+
+def test_an_independent_validator_signs_its_download_of_a_client_round(tmp_path: Path) -> None:
+    pytest.importorskip("bittensor")
+    import httpx  # noqa: PLC0415 - installed with the subnet extra
+    from bittensor.keyfiles import Keypair  # noqa: PLC0415
+
+    from winnow.subnet.core.auth import make_auth_dependency, metagraph_policy  # noqa: PLC0415
+    from winnow.subnet.core.client import HotkeyAuth  # noqa: PLC0415
+    from winnow.subnet.validator import CoordinatorRounds, rounds_app  # noqa: PLC0415
+
+    # fresh keys for this test only
+    owner, permitted, plain, stranger = (
+        Keypair.create_from_mnemonic(Keypair.generate_mnemonic()) for _ in range(4)
+    )
+    permits = {permitted.ss58_address: True, plain.ss58_address: False}
+
+    def neuron(hotkey: str) -> object:
+        if hotkey not in permits:
+            return None
+        return SimpleNamespace(validator_permit=permits[hotkey], total_stake=SimpleNamespace(tao=1))
+
+    cache = cast("MetagraphCache", SimpleNamespace(neuron=neuron))
+    reader = make_auth_dependency(owner.ss58_address, metagraph_policy(cache, True, 0.0))  # noqa: FBT003
+    store = RoundStore(tmp_path / "rounds")
+    store.publish(0, {"client": True}, {"index": 0, "client": True}, client=True)
+    store.publish(1, {"public": True}, {"index": 1})
+
+    async def idle(_: object) -> AsyncIterator[None]:
+        yield
+
+    app = rounds_app(store, idle, client_reader=reader)
+
+    async def url() -> str:
+        return "http://coordinator/rounds"
+
+    async def download(key: Keypair | None, receiver: str, index: int) -> bytes:
+        transport = httpx.ASGITransport(app=app)
+        auth = None if key is None else HotkeyAuth(cast("Wallet", key), receiver_ss58=receiver)
+        async with httpx.AsyncClient(transport=transport) as http:
+            return await CoordinatorRounds(http, url, 5.0, auth).fetch(index)
+
+    assert run(download(permitted, owner.ss58_address, 0)) == run(store.fetch(0))
+    assert run(download(None, owner.ss58_address, 1)) == run(store.fetch(1))
+    for key, receiver, status in (
+        (None, owner.ss58_address, 401),
+        (plain, owner.ss58_address, 403),
+        (stranger, owner.ss58_address, 403),
+        (permitted, stranger.ss58_address, 401),
+    ):
+        with pytest.raises(httpx.HTTPStatusError) as refused:
+            run(download(key, receiver, 0))
+        assert refused.value.response.status_code == status
 
 
 def test_a_failed_client_round_puts_the_lot_back_once_then_fails_it(tmp_path: Path) -> None:

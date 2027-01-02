@@ -840,14 +840,23 @@ class CoordinatorRounds:
     """The coordinator's rounds over HTTP; `url` finds where it serves them."""
 
     def __init__(
-        self, http: httpx.AsyncClient, url: Callable[[], Awaitable[str]], timeout: float
+        self,
+        http: httpx.AsyncClient,
+        url: Callable[[], Awaitable[str]],
+        timeout: float,
+        auth: httpx.Auth | None = None,
     ) -> None:
-        """Download with `http`, giving each request `timeout` seconds in all."""
-        self.http, self.url, self.timeout = http, url, timeout
+        """Download with `http`, giving each request `timeout` seconds in all.
 
-    async def _get(self, url: str, cap: int, what: str) -> bytes:
+        `auth` signs each round download: the coordinator serves a client round only to a
+        validator with a permit.
+        """
+        self.http, self.url, self.timeout, self.auth = http, url, timeout, auth
+
+    async def _get(self, url: str, cap: int, what: str, auth: httpx.Auth | None = None) -> bytes:
         async with asyncio.timeout(self.timeout):
-            async with self.http.stream("GET", url, timeout=self.timeout) as reply:
+            request = self.http.stream("GET", url, timeout=self.timeout, auth=auth)
+            async with request as reply:
                 reply.raise_for_status()
                 return await read_capped(reply.aiter_bytes(), cap, what)
 
@@ -869,7 +878,7 @@ class CoordinatorRounds:
     async def fetch(self, index: int) -> bytes:
         """Download one round file, refusing one larger than any round."""
         url = f"{await self.url()}/{index}"
-        return await self._get(url, MAX_ROUND_FILE_BYTES, f"round {index}")
+        return await self._get(url, MAX_ROUND_FILE_BYTES, f"round {index}", self.auth)
 
 
 async def serve_address(client: Client, wallet: Wallet, settings: WinnowSettings) -> None:
@@ -1015,6 +1024,7 @@ async def _run_independent(settings: WinnowSettings) -> None:
     import httpx  # noqa: PLC0415
 
     from winnow.subnet.core.chain import load_wallet  # noqa: PLC0415
+    from winnow.subnet.core.client import HotkeyAuth  # noqa: PLC0415
     from winnow.subnet.onchain import SdkChain  # noqa: PLC0415
 
     wallet = load_wallet(settings)
@@ -1035,7 +1045,10 @@ async def _run_independent(settings: WinnowSettings) -> None:
         )
         coordinator = settings.coordinator_hotkey
         source = CoordinatorRounds(
-            http, lambda: coordinator_url(network, coordinator), settings.task_timeout
+            http,
+            lambda: coordinator_url(network, coordinator),
+            settings.task_timeout,
+            HotkeyAuth(wallet, receiver_ss58=coordinator),
         )
         await independent.run_forever(source, settings.metagraph_refresh_seconds)
 

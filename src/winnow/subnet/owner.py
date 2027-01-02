@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -663,13 +664,46 @@ def parser() -> argparse.ArgumentParser:
     local.add_argument(
         "--pool-dir", default="data/sn13-sample", help="the pool the coordinator draws from"
     )
+    keys = sub.add_parser("api-key", help="make, revoke or list the clients' API keys")
+    keys.add_argument("action", choices=("new", "revoke", "list"))
+    keys.add_argument("name", nargs="?", help="who the key is for (new and revoke)")
+    keys.add_argument(
+        "--keys-path",
+        default=os.environ.get("API_KEYS_PATH") or ".state/api_keys.json",
+        help="the coordinator's API_KEYS_PATH",
+    )
     return top
+
+
+def _api_key(args: argparse.Namespace) -> int:
+    from winnow.subnet.api_keys import KeyBook  # noqa: PLC0415 - only this command needs it
+
+    book = KeyBook(Path(args.keys_path))
+    if args.action == "list":
+        for name in book.names():
+            _say(name)
+        return 0
+    if not args.name:
+        sys.stderr.write(f"api-key {args.action} needs the key's name\n")
+        return STOPPED
+    if args.action == "new":
+        key = book.new(args.name)
+        # the only time the key is shown: hand it to the client, it is not stored
+        _say(f"API key for {args.name} (shown once): {key}")
+        return 0
+    if not book.revoke(args.name):
+        sys.stderr.write(f"no key named {args.name}\n")
+        return STOPPED
+    _say(f"revoked the key of {args.name}")
+    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one command; return its exit code."""
     args = parser().parse_args(argv)
     try:
+        if args.command == "api-key":
+            return _api_key(args)
         if args.command == "localnet":
             return _localnet(args)
         run = _configure if args.command == "configure" else _register

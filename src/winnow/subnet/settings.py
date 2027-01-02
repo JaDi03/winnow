@@ -50,6 +50,11 @@ class WinnowSettings(Settings):
     )
     # the port published on chain when a reverse proxy listens in front; 0 publishes PORT
     external_port: int = field(default_factory=lambda: int(_env("EXTERNAL_PORT", "0")))
+    # coordinator: the hashes of the clients' API keys, and their lots waiting for a round
+    api_keys_path: str = field(
+        default_factory=lambda: _env("API_KEYS_PATH", ".state/api_keys.json")
+    )
+    jobs_dir: str = field(default_factory=lambda: _env("JOBS_DIR", ".state/jobs"))
 
     @property
     def published_port(self) -> int:

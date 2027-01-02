@@ -215,7 +215,8 @@ def make_receipt(
     perm = miner_permutation(rnd.seed, hotkey, len(rnd.batch)).tolist()
     score = score_pick(prep, positions, perm)
     chosen = [perm[p] for p in positions] if validate_pick(positions, len(perm)) is None else []
-    picked = chosen if score.reason is None else []
+    # a canary is a row the validator made up: it is never a row to train on
+    picked = [i for i in chosen if rnd.canary[i] is None] if score.reason is None else []
     receipt: dict[str, JSONValue] = {
         "version": RECEIPT_VERSION,
         "round_hash": round_hash(round_file),

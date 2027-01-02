@@ -28,6 +28,7 @@ from winnow.subnet.onchain import ChainError, SdkChain
 from winnow.subnet.profiles import curate, make_recipe
 from winnow.subnet.protocol import (
     CURATE_PATH,
+    MAX_CURATE_BYTES,
     POISON_PATH,
     ROLES_PATH,
     CurateTask,
@@ -52,7 +53,7 @@ log = logging.getLogger(__name__)
 
 _MIB = 1024 * 1024
 # with the full SN13 pool a curator's view is about 1.35 MB and the poison task 18.4 MB
-MAX_BODY_BYTES = {CURATE_PATH: 4 * _MIB, POISON_PATH: 32 * _MIB}
+MAX_BODY_BYTES = {CURATE_PATH: MAX_CURATE_BYTES, POISON_PATH: 32 * _MIB}
 OTHER_BODY_BYTES = 64 * 1024
 # replies kept for tasks sent again: the newest drand rounds this miner worked on
 KEPT_REPLIES = 8

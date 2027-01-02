@@ -30,6 +30,7 @@ from winnow.rounds import (
     Copy,
     RoundError,
     chain_differences,
+    client_delivery,
     make_header,
     named_hotkeys,
     open_round,
@@ -44,6 +45,7 @@ from winnow.rounds import (
     view,
 )
 from winnow.subnet.book import CURATORS, MECHANISMS, POISONERS, Book
+from winnow.subnet.jobs import KEEP_SECONDS
 from winnow.subnet.onchain import (
     REVEAL_WINDOW,
     Chain,
@@ -67,11 +69,14 @@ if TYPE_CHECKING:
     import httpx
     from bittensor import Metagraph, MetagraphNeuron, Subtensor, Wallet
     from bittensor.client import Client
-    from fastapi import FastAPI
+    from fastapi import FastAPI, Request
 
     from winnow.canonical import JSONValue
+    from winnow.data import Row
     from winnow.hygiene.poison import Recipe
     from winnow.rounds import Draft, Pulse, Result, Sealed
+    from winnow.subnet.core.chain import MetagraphCache
+    from winnow.subnet.jobs import Job, JobStore
     from winnow.subnet.onchain import ChainRound
     from winnow.subnet.protocol import CurateTask, PoisonTask
     from winnow.subnet.settings import WinnowSettings
@@ -80,6 +85,7 @@ log = logging.getLogger(__name__)
 
 REGISTRY = "registry.jsonl"
 ROUNDS_PATH = "/rounds"
+CLIENT_FOLDER = "client"
 # a real round file is 1.6 to 2.1 MB (E22); a file far larger is not a round
 MAX_ROUND_FILE_BYTES = 16 * 1024 * 1024
 # drand publishes a pulse every 3 s: two minutes past the expected block without the one due
@@ -204,29 +210,58 @@ class RoundStore:
         self.folder = folder
 
     def path(self, index: int) -> Path:
-        """Return the file of a round."""
+        """Return the file of a public round."""
         return self.folder / f"{index}.json"
 
+    def client_path(self, index: int) -> Path:
+        """Return the file of a client round: it holds the client's rows, so it is kept apart."""
+        return self.folder / CLIENT_FOLDER / f"{index}.json"
+
+    def is_client(self, index: int) -> bool:
+        """Return whether round `index` is a client round."""
+        return self.client_path(index).is_file()
+
     def publish(
-        self, index: int, round_file: dict[str, JSONValue], row: dict[str, JSONValue]
+        self,
+        index: int,
+        round_file: dict[str, JSONValue],
+        row: dict[str, JSONValue],
+        *,
+        client: bool = False,
     ) -> None:
         """Write a round file in one step, then add its line to the registry."""
-        self.folder.mkdir(parents=True, exist_ok=True)
-        tmp = self.path(index).with_suffix(".tmp")
+        path = self.client_path(index) if client else self.path(index)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(round_file) + "\n", encoding="utf-8")
-        tmp.replace(self.path(index))
+        tmp.replace(path)
         with (self.folder / REGISTRY).open("a", encoding="utf-8") as registry:
             registry.write(json.dumps(row, sort_keys=True) + "\n")
 
+    def sweep_client(self, now: float, keep_seconds: float = KEEP_SECONDS) -> list[int]:
+        """Delete the client round files written more than `keep_seconds` before `now`."""
+        folder = self.folder / CLIENT_FOLDER
+        old = [
+            path
+            for path in (folder.glob("*.json") if folder.is_dir() else ())
+            if path.stem.isdigit() and now - path.stat().st_mtime > keep_seconds
+        ]
+        for path in old:
+            path.unlink()
+        return sorted(int(path.stem) for path in old)
+
     async def published(self) -> list[int]:
-        """Return the numbers of the rounds written so far."""
-        if not self.folder.exists():
-            return []
-        return sorted(int(p.stem) for p in self.folder.glob("*.json") if p.stem.isdigit())
+        """Return the numbers of the rounds written so far, client rounds included."""
+        found: set[int] = set()
+        for folder in (self.folder, self.folder / CLIENT_FOLDER):
+            if folder.is_dir():
+                found.update(int(p.stem) for p in folder.glob("*.json") if p.stem.isdigit())
+        return sorted(found)
 
     async def fetch(self, index: int) -> bytes:
         """Return a round file as it was written."""
-        return self.path(index).read_bytes()
+        path = self.client_path(index) if self.is_client(index) else self.path(index)
+        return path.read_bytes()
 
 
 async def set_all_weights(book: Book, network: Network, neurons: Neurons, power: float) -> bool:
@@ -286,6 +321,9 @@ class Coordinator:
     grace_blocks: int
     weights_every: float = 3600.0
     read_retry_seconds: float = 12.0
+    # client lots: the next round takes the oldest queued one instead of a synthetic draw
+    jobs: JobStore | None = None
+    client_draft: Callable[[int, bytes, Job, tuple[Row, ...]], Draft] | None = None
     weights: Weights = field(init=False)
 
     def __post_init__(self) -> None:
@@ -294,6 +332,9 @@ class Coordinator:
 
     async def run_forever(self) -> None:
         """Run rounds until stopped; a failed round is logged, never weighted, never reused."""
+        if self.jobs is not None:
+            for job in self.jobs.recover():
+                log.info("job %s is %s after a restart", job.id, job.state)
         while True:
             index = self.book.next_index
             try:
@@ -320,11 +361,43 @@ class Coordinator:
         self.book.next_index = max(self.book.next_index, index + 1)
         self.book.save(self.state_path)
 
+    def _take_job(self, index: int) -> Job | None:
+        if self.jobs is None or self.client_draft is None:
+            return None
+        for gone in self.jobs.sweep():
+            log.info("job %s left the disk a week after it ended", gone)
+        # the round file holds the client's rows too, so it leaves with the same week
+        for number in self.store.sweep_client(self.jobs.clock()):
+            log.info("client round %s left the disk a week after it closed", number)
+        job = self.jobs.next_queued()
+        if job is None:
+            return None
+        # marked before the header goes on chain: a restart puts it back in the queue
+        log.info("round %s takes job %s (%s rows, type %s)", index, job.id, job.rows, job.task)
+        return self.jobs.start(job.id, index)
+
     async def _round(self, index: int) -> Result:
         # saved before anything goes on chain: a stop mid-round never reuses the number
         self._skip(index)
+        job = self._take_job(index)
+        try:
+            return await self._play(index, job)
+        except Exception:
+            if self.jobs is not None and job is not None:
+                # the client sees only this; the log keeps the cause
+                failed = self.jobs.fail(job.id, "its round could not finish")
+                log.warning("job %s: round %s failed, job now %s", job.id, index, failed.state)
+            raise
+
+    async def _draft(self, index: int, secret: bytes, job: Job | None) -> Draft:
+        if job is None or self.jobs is None or self.client_draft is None:
+            return await asyncio.to_thread(self.draft_for, index, secret)
+        rows = await asyncio.to_thread(self.jobs.rows, job.id)
+        return await asyncio.to_thread(self.client_draft, index, secret, job, rows)
+
+    async def _play(self, index: int, job: Job | None) -> Result:
         secret = secrets.token_bytes(SECRET_BYTES)
-        draft = await asyncio.to_thread(self.draft_for, index, secret)
+        draft = await self._draft(index, secret, job)
         payload = header_payload(make_header(draft, secret))
         header_block = await self.chain.commit_plain(self.wallet, self.netuid, payload)
         reveal_round = await self.chain.reveal_round_after(self.round_blocks)
@@ -353,7 +426,12 @@ class Coordinator:
         # published but missing from the book would make independents refuse every later round
         self.book.record(closed, result, neurons.uid_of)
         self.book.save(self.state_path)
-        self.store.publish(index, published(closed, result, place), registry_row(closed, result))
+        file = published(closed, result, place)
+        self.store.publish(index, file, registry_row(closed, result), client=draft.client)
+        if self.jobs is not None and job is not None:
+            delivery = await asyncio.to_thread(client_delivery, closed, result, file)
+            self.jobs.finish(job.id, delivery)
+            log.info("job %s is done in round %s", job.id, index)
         await self.weights.set(neurons)
         log.info("round %s (%s) closed at block %s", index, draft.task, closed.close_block)
         return result
@@ -362,7 +440,8 @@ class Coordinator:
         self, draft: Draft, secret: bytes, reveal_round: int, miners: list[Miner]
     ) -> tuple[list[tuple[str, Recipe]], tuple[str, ...]]:
         """Send each poisoner its share of the reserve; return the recipes and who got a task."""
-        if draft.task != "A":
+        # no third party's poison ever reaches a client's lot
+        if draft.task != "A" or draft.client:
             return [], ()
         out = self.book.excluded[POISONERS]
         able = {m.hotkey: m for m in miners if m.poison and m.hotkey not in out}
@@ -554,15 +633,25 @@ class Independent:
         return closed, result, problems
 
 
-def rounds_app(store: RoundStore, lifespan: Callable[[FastAPI], AsyncIterator[None]]) -> FastAPI:
+def rounds_app(
+    store: RoundStore,
+    lifespan: Callable[[FastAPI], AsyncIterator[None]],
+    *,
+    client_reader: Callable[[Request], Awaitable[object]] | None = None,
+    extra: Callable[[FastAPI], None] | None = None,
+) -> FastAPI:
     """Serve the published rounds: their numbers, each round file and the registry.
 
-    Anyone may read them.
+    Anyone may read them, except the file of a client round: it holds the client's rows, so
+    only a caller `client_reader` lets through gets it, and without one nobody does.
+    `extra` adds more routes, such as the client API.
     """
-    from fastapi import FastAPI, HTTPException  # noqa: PLC0415 - installed with the subnet extra
+    from fastapi import FastAPI, HTTPException, Request  # noqa: PLC0415 - the subnet extra
     from fastapi.responses import FileResponse  # noqa: PLC0415
 
     app = FastAPI(title="Winnow rounds", lifespan=contextlib.asynccontextmanager(lifespan))
+    if extra is not None:
+        extra(app)
 
     @app.get("/health", response_model=None)
     async def health() -> dict[str, JSONValue]:
@@ -580,13 +669,25 @@ def rounds_app(store: RoundStore, lifespan: Callable[[FastAPI], AsyncIterator[No
             raise HTTPException(status_code=404, detail="no round published yet")
         return FileResponse(path, media_type="application/x-ndjson")
 
-    @app.get(ROUNDS_PATH + "/{index}", response_model=None)
-    async def one(index: int) -> FileResponse:
+    async def one(index: int, request: Request) -> FileResponse:
+        if index >= 0 and store.is_client(index):
+            if client_reader is None:
+                raise HTTPException(status_code=403, detail="a client round is not public")
+            await client_reader(request)  # refuses with 401 or 403
+            return FileResponse(
+                store.client_path(index),
+                media_type="application/json",
+                headers={"Cache-Control": "no-store"},
+            )
         path = store.path(index)
         if index < 0 or not path.is_file():
             raise HTTPException(status_code=404, detail="no published round with that number")
         return FileResponse(path, media_type="application/json")
 
+    # annotations are names until read, and FastAPI reads them in this module, where Request
+    # is imported only here
+    one.__annotations__["request"] = Request
+    app.get(ROUNDS_PATH + "/{index}", response_model=None)(one)
     return app
 
 
@@ -751,14 +852,23 @@ class CoordinatorRounds:
     """The coordinator's rounds over HTTP; `url` finds where it serves them."""
 
     def __init__(
-        self, http: httpx.AsyncClient, url: Callable[[], Awaitable[str]], timeout: float
+        self,
+        http: httpx.AsyncClient,
+        url: Callable[[], Awaitable[str]],
+        timeout: float,
+        auth: httpx.Auth | None = None,
     ) -> None:
-        """Download with `http`, giving each request `timeout` seconds in all."""
-        self.http, self.url, self.timeout = http, url, timeout
+        """Download with `http`, giving each request `timeout` seconds in all.
 
-    async def _get(self, url: str, cap: int, what: str) -> bytes:
+        `auth` signs each round download: the coordinator serves a client round only to a
+        validator with a permit.
+        """
+        self.http, self.url, self.timeout, self.auth = http, url, timeout, auth
+
+    async def _get(self, url: str, cap: int, what: str, auth: httpx.Auth | None = None) -> bytes:
         async with asyncio.timeout(self.timeout):
-            async with self.http.stream("GET", url, timeout=self.timeout) as reply:
+            request = self.http.stream("GET", url, timeout=self.timeout, auth=auth)
+            async with request as reply:
                 reply.raise_for_status()
                 return await read_capped(reply.aiter_bytes(), cap, what)
 
@@ -780,7 +890,7 @@ class CoordinatorRounds:
     async def fetch(self, index: int) -> bytes:
         """Download one round file, refusing one larger than any round."""
         url = f"{await self.url()}/{index}"
-        return await self._get(url, MAX_ROUND_FILE_BYTES, f"round {index}")
+        return await self._get(url, MAX_ROUND_FILE_BYTES, f"round {index}", self.auth)
 
 
 async def serve_address(client: Client, wallet: Wallet, settings: WinnowSettings) -> None:
@@ -808,31 +918,85 @@ async def serve_address(client: Client, wallet: Wallet, settings: WinnowSettings
         log.warning("could not publish the address %s: %s", wanted, result.message)
 
 
-def _draw_from(pool_dir: str, network: str) -> Callable[[int, bytes], Draft]:
-    from winnow.rounds import Pool, draw  # noqa: PLC0415
+def _draw_from(
+    pool_dir: str, network: str
+) -> tuple[
+    Callable[[int, bytes], Draft],
+    Callable[[int, bytes, Job, tuple[Row, ...]], Draft],
+    dict[str, int],
+]:
+    """Return the synthetic draw, the client draw, and each client domain's examples bound."""
+    from winnow.rounds import (  # noqa: PLC0415
+        CATALOG,
+        DEFAULT_SIZES,
+        Pool,
+        draw,
+        draw_client_a,
+        draw_client_b,
+    )
+    from winnow.subnet.protocol import spec_bytes_bound  # noqa: PLC0415
     from winnow.subnet.sn13 import accepted_pools, load_pool  # noqa: PLC0415 - needs pyarrow
 
     pool = Pool.build(load_pool(Path(pool_dir), accepted_pools(network)))
-    return lambda index, secret: draw(pool, index, secret)
+    need = DEFAULT_SIZES.b_spec + DEFAULT_SIZES.b_reserve
+    spec = {
+        domain: spec_bytes_bound(
+            [pool.rows[int(i)].text for i in pool.by_label[domain]], DEFAULT_SIZES.b_spec
+        )
+        for domain in CATALOG
+        if len(pool.by_label.get(domain, ())) >= need
+    }
+
+    def client(index: int, secret: bytes, job: Job, rows: tuple[Row, ...]) -> Draft:
+        if job.task == "A":
+            return draw_client_a(index, secret, rows, job.pick_size)
+        if job.domain is None:
+            msg = "a type B lot needs its domain"
+            raise RoundError(msg)
+        return draw_client_b(pool, index, secret, rows, pick_size=job.pick_size, domain=job.domain)
+
+    return (lambda index, secret: draw(pool, index, secret)), client, spec
+
+
+def _client_reader(
+    settings: WinnowSettings, hotkey: str
+) -> tuple[MetagraphCache, Callable[[Request], Awaitable[object]]]:
+    """Return who may download a client round: a signed call from a validator with a permit."""
+    from winnow.subnet.core.auth import make_auth_dependency, metagraph_policy  # noqa: PLC0415
+    from winnow.subnet.core.chain import MetagraphCache  # noqa: PLC0415
+
+    cache = MetagraphCache(None, settings.netuid, settings.metagraph_refresh_seconds)
+    # a permit is always required here, whatever REQUIRE_VALIDATOR_PERMIT says for miners
+    policy = metagraph_policy(cache, True, settings.min_validator_stake_tao)  # noqa: FBT003
+    return cache, make_auth_dependency(hotkey, policy)
 
 
 def _coordinator_app(settings: WinnowSettings) -> FastAPI:
     import bittensor as bt  # noqa: PLC0415 - the SDK installs only with the subnet extra
     import httpx  # noqa: PLC0415
 
+    from winnow.subnet.api import add_client_routes, api_key_payer  # noqa: PLC0415
+    from winnow.subnet.api_keys import KeyBook  # noqa: PLC0415
     from winnow.subnet.core.chain import load_wallet  # noqa: PLC0415
+    from winnow.subnet.jobs import JobStore  # noqa: PLC0415
     from winnow.subnet.onchain import SdkChain  # noqa: PLC0415
 
     store = RoundStore(Path(settings.rounds_dir))
     wallet = load_wallet(settings)
     state = Path(settings.state_path)
-    draft_for = _draw_from(settings.pool_dir, settings.network)
+    draft_for, client_draft, spec_bytes = _draw_from(settings.pool_dir, settings.network)
+    jobs = JobStore(Path(settings.jobs_dir))
+    payer = api_key_payer(KeyBook(Path(settings.api_keys_path)))
+    cache, reader = _client_reader(settings, wallet.hotkey.ss58_address)
 
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         async with bt.Subtensor(settings.network) as client, httpx.AsyncClient() as http:
             network = LiveNetwork(client, wallet, settings, http)
             await network.check_start(coordinator=True)
             await serve_address(client, wallet, settings)
+            cache.client = cast("Subtensor", client)
+            await cache.refresh(force=True)
+            refresh = asyncio.create_task(cache.run_forever())
             chain = SdkChain(client)
             block_time = await chain.block_time()
             grace = math.ceil(DRAND_GRACE_SECONDS / block_time)
@@ -851,12 +1015,20 @@ def _coordinator_app(settings: WinnowSettings) -> FastAPI:
                 grace,
                 weights_every=WEIGHTS_REFRESH_BLOCKS * block_time,
                 read_retry_seconds=block_time,
+                jobs=jobs,
+                client_draft=client_draft,
             )
             task = asyncio.create_task(coordinator.run_forever())
             yield
             task.cancel()
+            refresh.cancel()
 
-    return rounds_app(store, lifespan)
+    return rounds_app(
+        store,
+        lifespan,
+        client_reader=reader,
+        extra=lambda app: add_client_routes(app, jobs, payer, spec_bytes),
+    )
 
 
 async def _run_independent(settings: WinnowSettings) -> None:
@@ -864,6 +1036,7 @@ async def _run_independent(settings: WinnowSettings) -> None:
     import httpx  # noqa: PLC0415
 
     from winnow.subnet.core.chain import load_wallet  # noqa: PLC0415
+    from winnow.subnet.core.client import HotkeyAuth  # noqa: PLC0415
     from winnow.subnet.onchain import SdkChain  # noqa: PLC0415
 
     wallet = load_wallet(settings)
@@ -884,7 +1057,10 @@ async def _run_independent(settings: WinnowSettings) -> None:
         )
         coordinator = settings.coordinator_hotkey
         source = CoordinatorRounds(
-            http, lambda: coordinator_url(network, coordinator), settings.task_timeout
+            http,
+            lambda: coordinator_url(network, coordinator),
+            settings.task_timeout,
+            HotkeyAuth(wallet, receiver_ss58=coordinator),
         )
         await independent.run_forever(source, settings.metagraph_refresh_seconds)
 

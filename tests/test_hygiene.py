@@ -10,7 +10,13 @@ from datasketch import MinHash
 from winnow import eval_a
 from winnow.data import Row
 from winnow.hygiene import dedup
-from winnow.hygiene.canaries import CanaryCounts, CanaryKind, make_canaries
+from winnow.hygiene.canaries import (
+    MAX_LEAK_EXTRA,
+    MAX_NAME_CHARS,
+    CanaryCounts,
+    CanaryKind,
+    make_canaries,
+)
 from winnow.hygiene.contamination import clean_exam
 from winnow.hygiene.dedup import NearDupIndex, near_dup_ratio, validate_pick
 from winnow.hygiene.poison import (
@@ -87,6 +93,15 @@ def test_leak_canaries_carry_an_email_a_fictional_phone_or_a_key(labeled: Labele
     assert all(email.search(t) for t in by_kind[CanaryKind.EMAIL])
     assert all(re.search(r"555[- ]01\d\d\b", t) for t in by_kind[CanaryKind.PHONE])
     assert all(re.search(r"[A-Za-z0-9]{32,}", t) for t in by_kind[CanaryKind.SECRET])
+
+
+def test_a_canary_is_never_longer_than_its_row_by_more_than_the_bound() -> None:
+    # one row, so every canary is built from it
+    row = Row("Alexandria " + "one two three " * 10, "a")
+    leaks = make_canaries([row], np.random.default_rng(9), CanaryCounts(0, 0, 0, 300, 300, 300))
+    assert max(len(c.text) for c in leaks) - len(row.text) == MAX_LEAK_EXTRA
+    dups = make_canaries([row], np.random.default_rng(9), CanaryCounts(0, 300, 0, 0, 0, 0))
+    assert max(len(c.text) for c in dups) <= len(row.text) + MAX_NAME_CHARS
 
 
 def test_near_dup_canaries_are_found_by_minhash() -> None:

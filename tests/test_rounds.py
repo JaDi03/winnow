@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pytest
 from conftest import (
@@ -17,6 +17,7 @@ from conftest import (
     ZEPHYR,
     draft_a,
     make_domain,
+    make_labeled,
     positions_for,
 )
 from conftest import ROUND_SECRET as SECRET
@@ -24,8 +25,10 @@ from conftest import close_round as close
 
 from winnow import rounds
 from winnow.canonical import canonical_json, row_record
-from winnow.data import Row
+from winnow.data import Row, make_row
+from winnow.hygiene.canaries import CanaryKind
 from winnow.hygiene.poison import MAX_RECIPE_ROWS, Harm, PoisonRound, Recipe, harm
+from winnow.receipt import check_receipt
 from winnow.rounds import (
     CATALOG,
     DEFAULT_SIZES,
@@ -58,6 +61,7 @@ if TYPE_CHECKING:
     import numpy as np
 
     from winnow.canonical import JSONValue
+    from winnow.scoring import TaskType
 
 
 def reread(closed: Closed) -> tuple[dict[str, JSONValue], Closed]:
@@ -607,3 +611,210 @@ def test_a_round_file_without_its_filler_rows_is_refused() -> None:
     obj["filler"] = []
     with pytest.raises(RoundError, match="reserve id"):
         read_round_file(json.loads(canonical_json(obj)))
+
+
+# client rounds: a client's lot takes the next round, with no poison
+
+
+def client_rows_a(n: int = 1_200) -> list[Row]:
+    data = make_labeled(7, clean=n - 300, mislabeled=300)
+    return [
+        Row(text, label, ("2025-06", "2025-07")[i % 2])
+        for i, (text, label) in enumerate(zip(data.texts, data.labels, strict=True))
+    ]
+
+
+def client_rows_b() -> list[Row]:
+    return [Row(text, "ignored", "feed-1") for text in make_domain(7, target=300, other=900).texts]
+
+
+def test_a_client_type_a_draw_seals_a_fifth_of_the_rows_and_shows_the_rest() -> None:
+    rows = client_rows_a()
+    draft = rounds.draw_client_a(5, SECRET, rows, 300)
+    seen, reserved = {r.text for r in draft.batch}, {r.text for r in draft.reserve}
+    assert (draft.task, draft.index, draft.client) == ("A", 5, True)
+    assert (len(draft.batch), len(draft.reserve), draft.exam_size) == (960, 240, 120)
+    assert not seen & reserved
+    assert seen | reserved == {r.text for r in rows}
+    # the curators' rows keep the client's order and sources, so the coreset maps back
+    assert [r.text for r in draft.batch] == [r.text for r in rows if r.text in seen]
+    assert {r.source for r in draft.batch} == {"2025-06", "2025-07"}
+    assert draft.poison_reserve == ()
+    assert draft.poison_share is None
+    assert rounds.draw_client_a(5, SECRET, rows, 300) == draft
+    assert rounds.draw_client_a(5, bytes(32), rows, 300).reserve != draft.reserve
+
+
+def test_a_client_type_b_draw_takes_the_domain_examples_and_reserve_from_the_pool() -> None:
+    rows = client_rows_b()
+    draft = rounds.draw_client_b(pool(), 4, SECRET, rows, pick_size=200, domain="c1", sizes=SMALL)
+    assert (draft.task, draft.index, draft.client, draft.target) == ("B", 4, True, "c1")
+    assert [r.text for r in draft.batch] == [r.text for r in rows]
+    assert all(r.label is None and r.source == "feed-1" for r in draft.batch)
+    spec, reserve = {r.text for r in draft.spec}, {r.text for r in draft.reserve}
+    assert (len(spec), len(reserve), draft.exam_size) == (5, 16, 8)
+    assert all(text.startswith("c1 ") for text in spec | reserve)
+    assert not spec & reserve
+
+
+def test_a_synthetic_round_opens_with_the_fields_it_always_had() -> None:
+    keys = {
+        "index",
+        "task",
+        "pick_size",
+        "exam_size",
+        "target",
+        "batch",
+        "spec",
+        "poison_reserve_size",
+        "poison_share",
+    }
+    sealed = open_round(draft_a(), SECRET, SEED_PULSE)
+    assert set(draft_a().opening()) == keys
+    assert "client" not in round_file(close(sealed, {"hk-a": (60, SKILLED)}))
+
+
+@pytest.mark.parametrize("index", [4, 5])
+def test_a_client_round_of_any_number_reads_back_with_the_same_scores(index: int) -> None:
+    draft = rounds.draw_client_a(index, SECRET, client_rows_a(), 300)
+    sealed = open_round(draft, SECRET, SEED_PULSE)
+    assert sealed.poisoners == ()
+    assert sealed.planted == ()
+    closed = close(sealed, {"hk-a": (60, range(300)), "hk-b": (61, range(300, 600))})
+    obj, again = reread(closed)
+    assert obj["client"] is True
+    # a round file keeps only the poison rows its recipes name, so that field comes back sparse
+    assert replace(again.sealed.draft, poison_reserve=()) == draft
+    assert score(again) == score(closed)
+
+
+@pytest.mark.parametrize("index", [4, 5])
+def test_a_client_mark_taken_off_the_file_does_not_read(index: int) -> None:
+    draft = rounds.draw_client_a(index, SECRET, client_rows_a(), 300)
+    obj = round_file(close(open_round(draft, SECRET, SEED_PULSE), {"hk-a": (60, range(300))}))
+    del obj["client"]
+    reason = "header in the file" if index % 2 == 0 else "even numbers"
+    with pytest.raises(RoundError, match=reason):
+        read_round_file(json.loads(canonical_json(obj)))
+
+
+def test_a_client_mark_that_is_not_true_does_not_read() -> None:
+    draft = rounds.draw_client_a(4, SECRET, client_rows_a(), 300)
+    obj = round_file(close(open_round(draft, SECRET, SEED_PULSE), {"hk-a": (60, range(300))}))
+    obj["client"] = 1
+    with pytest.raises(RoundError, match="'client'"):
+        read_round_file(json.loads(canonical_json(obj)))
+
+
+@pytest.mark.parametrize(
+    ("task", "rows", "size", "domain", "reason"),
+    [
+        ("A", client_rows_a()[:999], 100, None, "at least 1000 rows"),
+        ("A", [Row(f"row {i}", "one") for i in range(1_000)], 100, None, "two labels"),
+        ("A", [Row(f"row {i}") for i in range(1_000)], 100, None, "needs a label"),
+        ("A", client_rows_a(), 100, "c0", "no domain"),
+        ("A", client_rows_a(), 961, None, "between 1 and 960"),
+        ("A", client_rows_a(), 0, None, "between 1 and 960"),
+        ("B", client_rows_b(), 100, "r/elsewhere", "catalog"),
+        ("B", client_rows_b(), 100, None, "catalog"),
+        ("C", client_rows_b(), 100, None, "A or B"),
+    ],
+)
+def test_a_lot_no_round_can_take_is_refused_before_it_waits(
+    task: str, rows: list[Row], size: int, domain: str | None, reason: str
+) -> None:
+    with pytest.raises(RoundError, match=reason):
+        rounds.check_client_lot(cast("TaskType", task), rows, size, domain)
+
+
+def _delivered(closed: Closed) -> dict[str, JSONValue]:
+    # the client gets it as JSON, the way the API sends it
+    result = score(closed)
+    file = rounds.published(closed, result, rounds.ChainPlace(831, "hk-v", CLOSE_BLOCK + 21))
+    sent = json.loads(canonical_json(rounds.client_delivery(closed, result, file)))
+    return cast("dict[str, JSONValue]", sent)
+
+
+def test_the_client_gets_the_best_curators_receipt_and_it_recomputes() -> None:
+    rows = client_rows_a()
+    draft = rounds.draw_client_a(4, SECRET, rows, 300)
+    clean = {r.text for r in rows[:900]}
+    good = [i for i, r in enumerate(draft.batch) if r.text in clean][:300]
+    closed = close(
+        open_round(draft, SECRET, SEED_PULSE), {"hk-good": (60, good), "hk-first": (61, range(300))}
+    )
+    result = score(closed)
+    delivery = _delivered(closed)
+    receipt, file = delivery["receipt"], delivery["round_file"]
+    assert isinstance(receipt, dict)
+    assert isinstance(file, dict)
+    best = max(result.curators, key=lambda h: (result.curators[h].score, h))
+    assert result.curators[best].score > 0
+    assert receipt["hotkey"] == best
+    assert check_receipt(file, receipt) == []
+    coreset = {item["text"] for item in cast("list[dict[str, str]]", receipt["coreset"])}
+    assert len(coreset) == 300
+    assert coreset <= {r.text for r in draft.batch}
+    place = rounds.ChainPlace(831, "hk-v", CLOSE_BLOCK + 21)
+    published = rounds.published(closed, result, place)
+    assert delivery["published"] == json.loads(canonical_json(published))
+
+
+def test_a_client_never_gets_a_canary_in_its_coreset() -> None:
+    rows = client_rows_a()
+    draft = rounds.draw_client_a(4, SECRET, rows, 300)
+    sealed = open_round(draft, SECRET, SEED_PULSE)
+    near = [c for c, mark in enumerate(sealed.marks) if mark == CanaryKind.NEAR_DUP]
+    assert len(near) >= 10
+    closed = close(sealed, {"hk-a": (60, [*range(290), *near[:10]])})
+    delivery = _delivered(closed)
+    receipt, file = delivery["receipt"], delivery["round_file"]
+    assert isinstance(receipt, dict)
+    assert isinstance(file, dict)
+    assert check_receipt(file, receipt) == []
+    # the pick is scored with its canaries, and the client gets only its own rows
+    hygiene = cast("dict[str, dict[str, int]]", receipt["hygiene"])
+    assert hygiene["canaries_let_in"] == {"near_dup": 10}
+    items = cast("list[dict[str, object]]", receipt["coreset"])
+    coreset = [make_row(dict(item), n) for n, item in enumerate(items, start=1)]
+    assert len(coreset) == 290
+    assert set(coreset) <= set(rows)
+
+
+def test_a_type_b_client_receipt_recomputes_from_the_reserve_and_the_close_pulse() -> None:
+    draft = rounds.draw_client_b(
+        pool(), 7, SECRET, client_rows_b(), pick_size=200, domain="c0", sizes=SMALL
+    )
+    closed = close(open_round(draft, SECRET, SEED_PULSE), {"hk-a": (60, range(300))})
+    delivery = _delivered(closed)
+    receipt, file = delivery["receipt"], delivery["round_file"]
+    assert isinstance(receipt, dict)
+    assert isinstance(file, dict)
+    assert file["pulse"] == CLOSE_PULSE.record()
+    assert check_receipt(file, receipt) == []
+
+
+def test_a_round_no_curator_got_tells_the_client_so() -> None:
+    draft = rounds.draw_client_a(4, SECRET, client_rows_a(), 300)
+    closed = close(open_round(draft, SECRET, SEED_PULSE), {}, curators=())
+    closed = replace(closed, curators=())
+    delivery = _delivered(closed)
+    assert delivery["receipt"] is None
+    assert delivery["note"] == "no curator got this round"
+
+
+def test_only_a_client_rounds_registry_line_says_client() -> None:
+    client = rounds.draw_client_a(4, SECRET, client_rows_a(), 300)
+    closed = close(open_round(client, SECRET, SEED_PULSE), {"hk-a": (60, range(300))})
+    assert registry_row(closed, score(closed))["client"] is True
+    synthetic = close(open_round(draft_a(), SECRET, SEED_PULSE), {"hk-a": (60, SKILLED)})
+    assert "client" not in registry_row(synthetic, score(synthetic))
+
+
+def test_the_largest_lot_one_sealed_answer_holds_is_taken_and_one_more_row_is_not() -> None:
+    cap = rounds.MAX_POSITIONS
+    largest = max(n for n in range(5_000, 6_200) if rounds.client_positions(n) <= cap)
+    lot = [Row(f"row {i}") for i in range(largest + 1)]
+    rounds.check_client_lot("B", lot[:largest], 10, CATALOG[0])
+    with pytest.raises(RoundError, match="positions"):
+        rounds.check_client_lot("B", lot, 10, CATALOG[0])

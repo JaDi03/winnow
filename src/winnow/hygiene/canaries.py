@@ -19,7 +19,11 @@ NEAR_DUP_MIN_WORDS = 20
 SPAM_REPEATS = 40
 _ALNUM = string.ascii_letters + string.digits
 _HEX = "0123456789abcdef"
-_NAME = re.compile(r"[a-z]{3,10}")
+MAX_NAME_CHARS = 10
+_NAME = re.compile(rf"[a-z]{{3,{MAX_NAME_CHARS}}}")
+# the most ASCII a leak canary adds to its row: a space, the longest lead, a space, the
+# longest value ("Authorization: Bearer " and 40 characters)
+MAX_LEAK_EXTRA = 1 + 11 + 1 + 22 + 40
 
 
 class CanaryKind(StrEnum):

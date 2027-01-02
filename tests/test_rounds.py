@@ -27,6 +27,7 @@ from winnow import rounds
 from winnow.canonical import canonical_json, row_record
 from winnow.data import Row
 from winnow.hygiene.poison import MAX_RECIPE_ROWS, Harm, PoisonRound, Recipe, harm
+from winnow.receipt import check_receipt
 from winnow.rounds import (
     CATALOG,
     DEFAULT_SIZES,
@@ -723,6 +724,64 @@ def test_a_lot_no_round_can_take_is_refused_before_it_waits(
 ) -> None:
     with pytest.raises(RoundError, match=reason):
         rounds.check_client_lot(cast("TaskType", task), rows, size, domain)
+
+
+def _delivered(closed: Closed) -> dict[str, JSONValue]:
+    # the client gets it as JSON, the way the API sends it
+    sent = json.loads(canonical_json(rounds.client_delivery(closed, score(closed))))
+    return cast("dict[str, JSONValue]", sent)
+
+
+def test_the_client_gets_the_best_curators_receipt_and_it_recomputes() -> None:
+    rows = client_rows_a()
+    draft = rounds.draw_client_a(4, SECRET, rows, 300)
+    clean = {r.text for r in rows[:900]}
+    good = [i for i, r in enumerate(draft.batch) if r.text in clean][:300]
+    closed = close(
+        open_round(draft, SECRET, SEED_PULSE), {"hk-good": (60, good), "hk-first": (61, range(300))}
+    )
+    result = score(closed)
+    delivery = _delivered(closed)
+    receipt, file = delivery["receipt"], delivery["round_file"]
+    assert isinstance(receipt, dict)
+    assert isinstance(file, dict)
+    best = max(result.curators, key=lambda h: (result.curators[h].score, h))
+    assert result.curators[best].score > 0
+    assert receipt["hotkey"] == best
+    assert check_receipt(file, receipt) == []
+    coreset = {item["text"] for item in cast("list[dict[str, str]]", receipt["coreset"])}
+    assert len(coreset) == 300
+    assert coreset <= {r.text for r in draft.batch}
+
+
+def test_a_type_b_client_receipt_recomputes_from_the_reserve_and_the_close_pulse() -> None:
+    draft = rounds.draw_client_b(
+        pool(), 7, SECRET, client_rows_b(), pick_size=200, domain="c0", sizes=SMALL
+    )
+    closed = close(open_round(draft, SECRET, SEED_PULSE), {"hk-a": (60, range(300))})
+    delivery = _delivered(closed)
+    receipt, file = delivery["receipt"], delivery["round_file"]
+    assert isinstance(receipt, dict)
+    assert isinstance(file, dict)
+    assert file["pulse"] == CLOSE_PULSE.record()
+    assert check_receipt(file, receipt) == []
+
+
+def test_a_round_no_curator_got_tells_the_client_so() -> None:
+    draft = rounds.draw_client_a(4, SECRET, client_rows_a(), 300)
+    closed = close(open_round(draft, SECRET, SEED_PULSE), {}, curators=())
+    closed = replace(closed, curators=())
+    delivery = _delivered(closed)
+    assert delivery["receipt"] is None
+    assert delivery["note"] == "no curator got this round"
+
+
+def test_only_a_client_rounds_registry_line_says_client() -> None:
+    client = rounds.draw_client_a(4, SECRET, client_rows_a(), 300)
+    closed = close(open_round(client, SECRET, SEED_PULSE), {"hk-a": (60, range(300))})
+    assert registry_row(closed, score(closed))["client"] is True
+    synthetic = close(open_round(draft_a(), SECRET, SEED_PULSE), {"hk-a": (60, SKILLED)})
+    assert "client" not in registry_row(synthetic, score(synthetic))
 
 
 def test_the_largest_lot_one_sealed_answer_holds_is_taken_and_one_more_row_is_not() -> None:

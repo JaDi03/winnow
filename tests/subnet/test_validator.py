@@ -11,10 +11,20 @@ from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import pytest
-from conftest import draft_a
+from conftest import draft_a, make_labeled
 
-from winnow.rounds import RoundError, read_header, read_place, recipe_seal, to_bitmap
+from winnow.data import Row
+from winnow.receipt import check_receipt
+from winnow.rounds import (
+    RoundError,
+    draw_client_a,
+    read_header,
+    read_place,
+    recipe_seal,
+    to_bitmap,
+)
 from winnow.subnet.book import CURATORS, POISONERS, Book
+from winnow.subnet.jobs import JobStore
 from winnow.subnet.onchain import QUICKNET_GENESIS, QUICKNET_PERIOD, REVEAL_WINDOW, ChainError
 from winnow.subnet.profiles import curate, make_recipe
 from winnow.subnet.validator import (
@@ -41,6 +51,7 @@ if TYPE_CHECKING:
     from winnow.canonical import JSONValue
     from winnow.hygiene.poison import Harm, PoisonRound, Recipe
     from winnow.rounds import Draft, Result
+    from winnow.subnet.jobs import Job
     from winnow.subnet.onchain import Chain, ChainRound, RoundOnChain
     from winnow.subnet.protocol import CurateTask, PoisonTask
 
@@ -663,6 +674,119 @@ def test_the_coordinator_serves_its_published_rounds(played: Played) -> None:
         assert registry.content == (store.folder / "registry.jsonl").read_bytes()
     with TestClient(rounds_app(RoundStore(store.folder / "empty"), idle)) as http:
         assert http.get("/rounds/registry").status_code == 404
+
+
+def client_lot() -> tuple[Row, ...]:
+    data = make_labeled(7, clean=900, mislabeled=300)
+    return tuple(
+        Row(text, label, "feed-1") for text, label in zip(data.texts, data.labels, strict=True)
+    )
+
+
+def draw_for_client(index: int, secret: bytes, job: Job, rows: tuple[Row, ...]) -> Draft:
+    return draw_client_a(index, secret, rows, job.pick_size)
+
+
+def with_jobs(tmp: Path) -> tuple[Coordinator, JobStore]:
+    coordinator, jobs = make_coordinator(tmp), JobStore(tmp / "jobs")
+    coordinator.jobs, coordinator.client_draft = jobs, draw_for_client
+    return coordinator, jobs
+
+
+def test_a_client_lot_takes_the_next_round_and_gets_a_receipt_that_recomputes(
+    tmp_path: Path,
+) -> None:
+    coordinator, jobs = with_jobs(tmp_path)
+    job = jobs.add("api_key:ana", "A", 300, None, client_lot())
+    result = run(coordinator.run_round())
+    assert result is not None
+    done = jobs.get(job.id, "api_key:ana")
+    assert done is not None
+    assert (done.state, done.round) == ("done", 0)
+    delivery = jobs.result(job.id)
+    assert delivery is not None
+    receipt, file = delivery["receipt"], delivery["round_file"]
+    assert isinstance(receipt, dict)
+    assert isinstance(file, dict)
+    assert check_receipt(file, receipt) == []
+    best = max(result.curators, key=lambda h: (result.curators[h].score, h))
+    assert receipt["hotkey"] == best
+    # no poisoner saw the client's rows, and the round file is not public
+    assert cast("FakeNetwork", coordinator.network).poisoned == []
+    store = coordinator.store
+    assert not store.path(0).exists()
+    assert store.is_client(0)
+    assert run(store.published()) == [0]
+    line = json.loads((store.folder / "registry.jsonl").read_text("utf-8"))
+    assert line["client"] is True
+    # the next round has no job left: it is synthetic again
+    run(coordinator.run_round())
+    assert store.path(1).is_file()
+
+
+def test_only_a_permitted_validator_downloads_a_client_round(tmp_path: Path) -> None:
+    pytest.importorskip("fastapi")
+    from fastapi import HTTPException  # noqa: PLC0415 - installed with the subnet extra
+    from fastapi.testclient import TestClient  # noqa: PLC0415
+
+    from winnow.subnet.validator import rounds_app  # noqa: PLC0415
+
+    coordinator, jobs = with_jobs(tmp_path)
+    jobs.add("api_key:ana", "A", 300, None, client_lot())
+    run(coordinator.run_round())
+    store = coordinator.store
+
+    async def idle(_: object) -> AsyncIterator[None]:
+        yield
+
+    async def validator(request: object) -> object:
+        signed = getattr(request, "headers", {}).get("x-test-signed")
+        if signed != "permit":
+            raise HTTPException(status_code=403, detail="caller not allowed")
+        return signed
+
+    with TestClient(rounds_app(store, idle)) as http:
+        assert http.get("/rounds").json() == {"rounds": [0]}
+        assert http.get("/rounds/0").status_code == 403
+    with TestClient(rounds_app(store, idle, client_reader=validator)) as http:
+        assert http.get("/rounds/0").status_code == 403
+        sent = http.get("/rounds/0", headers={"x-test-signed": "permit"})
+        assert sent.status_code == 200
+        assert sent.content == run(store.fetch(0))
+        assert sent.headers["cache-control"] == "no-store"
+
+
+def test_a_failed_client_round_puts_the_lot_back_once_then_fails_it(tmp_path: Path) -> None:
+    coordinator, jobs = with_jobs(tmp_path)
+    job = jobs.add("api_key:ana", "A", 300, None, client_lot())
+    cast("SimChain", coordinator.chain).refuse = True
+    assert run(coordinator.run_round()) is None
+    again = jobs.get(job.id, "api_key:ana")
+    assert again is not None
+    assert (again.state, again.tries) == ("queued", 1)
+    assert run(coordinator.run_round()) is None
+    failed = jobs.get(job.id, "api_key:ana")
+    assert failed is not None
+    assert (failed.state, failed.reason) == ("failed", "its round could not finish")
+    assert coordinator.book.next_index == 2
+
+
+def test_a_lot_a_stopped_round_held_is_queued_again_when_the_coordinator_starts(
+    tmp_path: Path,
+) -> None:
+    coordinator, jobs = with_jobs(tmp_path)
+    job = jobs.add("api_key:ana", "A", 300, None, client_lot())
+    jobs.start(job.id, 0)
+
+    async def stop() -> None:
+        raise asyncio.CancelledError
+
+    coordinator.run_round = stop  # type: ignore[method-assign]
+    with pytest.raises(asyncio.CancelledError):
+        run(coordinator.run_forever())
+    back = jobs.get(job.id, "api_key:ana")
+    assert back is not None
+    assert back.state == "queued"
 
 
 def live_network(graph: object, hotkey: str = COORDINATOR) -> LiveNetwork:

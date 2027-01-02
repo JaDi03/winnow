@@ -10,10 +10,12 @@ a poisoner gets the real ones, because only synthetic rounds take poison.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 
 from winnow.data import DataError, Row, make_row
+from winnow.hygiene.canaries import MAX_LEAK_EXTRA, MAX_NAME_CHARS, SPAM_REPEATS, CanaryCounts
 from winnow.hygiene.poison import Recipe
 from winnow.receipt import ReceiptError, json_field
 from winnow.rounds import view_budget, view_rows
@@ -29,6 +31,8 @@ if TYPE_CHECKING:
 CURATE_PATH = "/curate"
 POISON_PATH = "/poison"
 ROLES_PATH = "/roles"
+# the largest curate task a miner reads
+MAX_CURATE_BYTES = 4 * 1024 * 1024
 
 
 class ProtocolError(ReceiptError):
@@ -147,6 +151,56 @@ def _opaque(rows: Sequence[Row], seed: str, hotkey: str) -> tuple[Row, ...]:
     order = rng_for("winnow/labels", seed, hotkey).permutation(len(names))
     alias = {name: f"class-{int(k)}" for name, k in zip(names, order, strict=True)}
     return tuple(Row(row.text, None if row.label is None else alias[row.label]) for row in rows)
+
+
+def sent_bytes(text: str) -> int:
+    """Return the bytes a string takes in a task, as the validator encodes it (ASCII JSON)."""
+    return len(json.dumps(text))
+
+
+def curate_bytes_bound(
+    task: TaskType, rows: Sequence[Row], target: str | None, spec_bytes: int
+) -> int:
+    """Return the most bytes a curator's task for a client lot can take, canaries included.
+
+    `spec_bytes` bounds the domain examples of a type B round. Every canary is built from one
+    row of the lot, so the largest row and the longest first word bound each kind.
+    """
+    labeled = task == "A"
+    label = "class-" + "9" * len(str(len(rows)))
+    empty: dict[str, JSONValue] = {"text": "", "label": label} if labeled else {"text": ""}
+    per_row = len(json.dumps(empty, separators=(",", ":"))) - 2 + 1  # its comma
+    sizes = [sent_bytes(row.text) for row in rows]
+    largest = max(sizes, default=2)
+    word = max((sent_bytes((row.text.split() or ["x"])[0]) - 2 for row in rows), default=1)
+    counts = CanaryCounts.for_batch(len(rows))
+    canaries = (
+        counts.exact_dup * largest
+        + counts.near_dup * (largest + MAX_NAME_CHARS)
+        + counts.spam * (SPAM_REPEATS * (word + 1) + 1)
+        + (counts.email + counts.phone + counts.secret) * (largest + MAX_LEAK_EXTRA)
+    )
+    count = len(rows) + sum(
+        (counts.exact_dup, counts.near_dup, counts.spam, counts.email, counts.phone, counts.secret)
+    )
+    most = 2**64 - 1
+    fixed: dict[str, JSONValue] = {
+        "task": task,
+        "pick_size": len(rows),
+        "reveal_round": most,
+        "rows": [],
+        "target": target,
+        "spec": [],
+        "budget": most,
+    }
+    rest = len(json.dumps(fixed, separators=(",", ":")))
+    return rest + sum(sizes) + canaries + count * per_row + spec_bytes
+
+
+def spec_bytes_bound(texts: Sequence[str], spec_rows: int) -> int:
+    """Return the most bytes `spec_rows` examples drawn from `texts` take in a task."""
+    largest = sorted((sent_bytes(t) + 1 for t in texts), reverse=True)[:spec_rows]
+    return sum(largest)
 
 
 def curate_task(sealed: Sealed, curator: View, reveal_round: int) -> CurateTask:

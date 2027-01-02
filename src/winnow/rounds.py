@@ -28,7 +28,7 @@ from winnow.hygiene.poison import (
     harm,
     stealth,
 )
-from winnow.receipt import ReceiptError, json_field, json_rows
+from winnow.receipt import ReceiptError, json_field, json_rows, make_receipt, round_record
 from winnow.scoring import PlantedRecipe, Round, Score, prepare, score_pick
 from winnow.seeds import PULSE_BYTES, derive_seed, exam_draw, miner_permutation, rng_for
 
@@ -1270,7 +1270,7 @@ def registry_row(closed: Closed, result: Result) -> dict[str, JSONValue]:
         }
         for p in sealed.planted
     ]
-    return {
+    row: dict[str, JSONValue] = {
         "index": sealed.draft.index,
         "task": sealed.draft.task,
         "target": sealed.draft.target,
@@ -1283,6 +1283,38 @@ def registry_row(closed: Closed, result: Result) -> dict[str, JSONValue]:
         "planted": planted,
         "dropped": cast("JSONValue", dict(sorted(sealed.dropped.items()))),
     }
+    # the numbers of a client round are public; its file, with the client's rows, is not
+    if sealed.draft.client:
+        row["client"] = True
+    return row
+
+
+def client_delivery(closed: Closed, result: Result) -> dict[str, JSONValue]:
+    """Return what a client gets: the best curator's receipt and the file that recomputes it.
+
+    The best curator is the one with the highest score in this round, ties broken by hotkey.
+    A pick the hygiene gates refused carries no coreset, and its score's reason says why.
+    """
+    sealed = closed.sealed
+    ranked = sorted(result.curators.items(), key=lambda item: (-item[1].score, item[0]))
+    out: dict[str, JSONValue] = {"round": sealed.draft.index, "task": sealed.draft.task}
+    if not ranked:
+        out.update(receipt=None, round_file=None, note="no curator got this round")
+        return out
+    hotkey = ranked[0][0]
+    curator = view(sealed, hotkey)
+    answer = closed.answers.get(hotkey)
+    try:
+        positions = [] if answer is None else from_bitmap(answer.bitmap, len(curator.ids))
+    except RoundError:
+        positions = []
+    rnd = view_round(sealed, curator, exam_rows(sealed, closed.close_pulse))
+    if sealed.draft.task == "A":
+        file = round_record(rnd)
+    else:
+        file = round_record(rnd, sealed.draft.reserve, closed.close_pulse.record())
+    out.update(receipt=make_receipt(prepare(rnd), file, hotkey, positions), round_file=file)
+    return out
 
 
 def score_differences(
